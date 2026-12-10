@@ -2031,6 +2031,19 @@
    }
   },
   {
+   "archive": "Lost Races of Nirn-69467-3-2-1-1737682209.zip",
+   "size": 92989007,
+   "md5": "7308170a627e12973260efb3519d0ac9",
+   "mod": "lost-races-of-nirn",
+   "mo2_name": "Lost Races of Nirn",
+   "enabled": false,
+   "nexus": {
+    "mod": 69467,
+    "file": 586687,
+    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/69467?tab=files&file_id=586687"
+   }
+  },
+  {
    "archive": "FonixData File Mod Manager Install-40971-1-0-1601510699.7z",
    "size": 3729290,
    "md5": "037da051ba9646c61f4afa54c42713bf",

@@ -3250,6 +3250,39 @@
       "post_install": "Use the same in-game options on both PCs. Load near the bottom, before Alternate Perspective."
     },
     {
+      "id": "lost-races-of-nirn",
+      "mo2_name": "Lost Races of Nirn",
+      "version": "3.2.1",
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/69467",
+      "nexus": {
+        "mod": 69467,
+        "file": 586687
+      },
+      "tier": "experimental",
+      "enabled": false,
+      "install_order": 1506,
+      "archives": [
+        {
+          "file": "Lost Races of Nirn-69467-3-2-1-1737682209.zip",
+          "fomod": {
+            "Race Selection": [
+              "Ayleid",
+              "Dwarf",
+              "Sea Elf",
+              "Snow Elf",
+              "Tsaesci"
+            ],
+            "NPC Addons": [],
+            "Aetherius - A Race Overhaul": [],
+            "Racial Abilities - Greater Power Replacement": [],
+            "Scion - A Vampire Overhaul": [],
+            "Miscellaneous": []
+          }
+        }
+      ],
+      "post_install": "Experimental: enable only after a 2-client test with one player on a Lost Races race and one on a vanilla race, loading several cells (TiltedEvolution #369 crash). Regenerate Loot Patches and the fingerprint."
+    },
+    {
       "id": "fonixdata",
       "mo2_name": "FonixData Lip Sync Fix",
       "version": "latest",

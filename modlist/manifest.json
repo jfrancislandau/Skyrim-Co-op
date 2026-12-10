@@ -5339,6 +5339,45 @@
       "notes": "Load near the bottom, before Alternate Perspective."
     },
     {
+      "id": "lost-races-of-nirn",
+      "name": "Lost Races of Nirn - Ayleid - Dwemer - Maormer - Snow Elf - Tsaesci",
+      "nexus_mod_id": 69467,
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/69467",
+      "file_hint": "Main file 'Lost Races of Nirn' 3.2.1 (file 586687, 89 MB FOMOD). FOMOD (dry-run with tools/skylib/fomod.py: all options matched): all 5 races; no Sea Elf NPC Addon (it replaces Sea Elf NPC FaceGen); no Aetherius / Greater Power Replacement / Scion / Immersive Gender Reassignment patches (none of those mods are in this list). Always installed: Lost Races of Nirn.esp + 2 BSAs, Source\\Scripts (.psc), and SKSE\\Plugins configs for NPCs Names Distributor, Player Name Randomizer and RCS (Race Compatibility SKSE), all inert here because none of those DLLs are installed. The author recommends Race Compatibility (Nexus 122592, not in this list).",
+      "version": "3.2.1",
+      "category": "character",
+      "wish": "New playable races (friend's suggestion)",
+      "tier": "experimental",
+      "kind": "mixed",
+      "plugins": [
+        "Lost Races of Nirn.esp",
+        "AyleidRace.esp",
+        "DwarfRace.esp",
+        "SeaElfRace.esp",
+        "SnowElfRace.esp",
+        "TsaesciRace.esp"
+      ],
+      "skse_dlls": [],
+      "requires": [],
+      "optional_requires": [
+        "racemenu"
+      ],
+      "conflicts": [],
+      "patch_for": [],
+      "install_order": 1506,
+      "load_after": [],
+      "coop": {
+        "verdict": "risky",
+        "notes": "Adds custom playable races (with scripts, e.g. the Tsaesci stealing ability). STR TiltedEvolution #369: players on a custom race next to players on another race crash on cell load; closed by the STR team as 'won't fix' (mod support out of scope). Only worth trying if a 2-client test shows no crash, ideally with one player on a Lost Race and one on a vanilla race. Player appearance sync limits from RaceMenu/MorphSync still apply.",
+        "source": "https://github.com/tiltedphoques/TiltedEvolution/issues/369"
+      },
+      "must_match_between_players": true,
+      "size_gb": 0.1,
+      "game_version_support": "2 BSAs + 6 ESL-flagged plugins (form 44; Lost Races of Nirn.esp is ESM-flagged with no records), Papyrus in the BSA, no SKSE DLL. Masters: Skyrim, Update, Dawnguard.",
+      "names_verified": true,
+      "notes": "Proposed by the friend via PR. Archive checked on the friend's PC (hash, plugin headers, FOMOD dry-run); not installed or tested in game."
+    },
+    {
       "id": "fonixdata",
       "name": "SSE Creation Kit Fonixdata Lip Sync Fix",
       "nexus_mod_id": 40971,
