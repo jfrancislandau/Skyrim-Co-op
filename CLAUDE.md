@@ -218,6 +218,17 @@ Run `.\Update.cmd -NoPause -Unattended`, or ask the person to click **Update**.
 It installs only what changed, removes what the host dropped, and verifies
 again.
 
+## Suggesting changes to the host
+Open a pull request on the host's GitHub repo, one change per pull request.
+The host's Claude checks for them twice a day (about 9:00 and 18:00, the
+host's time). It never merges them on GitHub: a merged change would not match
+the host's signature, and the updater would refuse it. It copies the change
+into the host's project, checks it, publishes a new signed release, answers on
+the pull request with the release name and closes it. Then run the updater.
+If it needs an answer from you, it comments and leaves the pull request open:
+reply there. A mod suggestion is a `modlist/manifest.json` entry with its
+co-op risk and source; the host downloads, installs and tests it.
+
 ## Files
 | Path | What |
 |---|---|

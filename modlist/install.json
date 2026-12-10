@@ -3482,6 +3482,13 @@
       "tool": "python -I tools/str_behavior_configs.py (behavior variables STR syncs for BFCO and Directional Movement Keys, read from those mods' patches; deterministic). Rerun after updating either mod."
     },
     {
+      "id": "skyui-system-menu-order",
+      "mo2_name": "SkyUI System Menu Order",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with Installed Content and Mod Manager moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
+    },
+    {
       "id": "xlodgen-output",
       "mo2_name": "xLODGen Output",
       "generated": true,
