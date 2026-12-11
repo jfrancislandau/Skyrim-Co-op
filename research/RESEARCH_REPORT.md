@@ -173,7 +173,7 @@ The author designed it for solo play. Its time-loop reset rolls NPCs and quests 
 
 ### 20. RaceMenu and character creation ✅ delivered with caveats
 **RaceMenu 0.4.20.0** (built for 1.6.1170), **XPMSSE** (Character Creation = None, so no ESP), **CBBE** and **HIMBO** (no nudity by default), BodySlide output built once with zeroed sliders and morphs on, **MorphSync Together 0.4.2** via STRPM (your partner sees your RaceMenu *body* sliders), Expressive Facegen Morphs, KS Hairdos (non-physics), Eyes of Beauty, Hvergelmir's Brows, Fair Skin / SkySight skins (resolution per player), Face Discoloration Fix, and **Alternate Perspective** as the start, with Fuz Ro D'oh 2.5 and JContainers.
-*Caveats:* face sculpt, overlays and tattoos, custom RGB hair colour and height do **not** reach the partner. Use vanilla face sliders and preset hair colours, and edit appearance while disconnected. Experimental: OBody NG, 3BA + CBPC. Pandorable's NPCs was removed on 2026-12-04 (STR has FaceGen issues). *Rejected:* RaceMenu Together (claims full sculpt sync but is 9 days old; it may replace MorphSync later, never alongside it), High Poly Head (hosted off Nexus), physics hair (crashes with several players nearby).
+*Caveats:* face sculpt, overlays and tattoos, custom RGB hair colour and height do **not** reach the partner. Use vanilla face sliders and preset hair colours, and edit appearance while disconnected. Experimental: OBody NG, 3BA + CBPC. Pandorable's NPCs was removed on 2026-12-04 over STR FaceGen issues (tracker #111), which STR has since fixed (PR #764, in 1.8.4). *Rejected:* RaceMenu Together (claims full sculpt sync but is 9 days old; it may replace MorphSync later, never alongside it), High Poly Head (hosted off Nexus), physics hair (crashes with several players nearby).
 
 ---
 
@@ -238,6 +238,7 @@ The bar for turning a mod on: low risk for co-op and real value. Anything that c
 | Lock Related Loot | **Removed** | 30 of its 65 container edits overlap Open World Loot, the one loot overhaul. It also adds a per-client loot script. |
 | Summermyst | **Removed** | Has no current WACCF patch (the old ones are excluded as stale). Its scripted enchantments only sync "by accident". |
 | Pandorable's NPCs | **Removed** | Tracker #111 reports FaceGen loading inconsistently under STR. It would also need an EasyNPC merge pipeline and 2.5 GB per PC. |
+| Project ja-Kha'jay (Khajiit NPC overhaul) | **Enabled** (2026-12-10, player 2's PR #4) | Tracker #111's "potato faces" came from STR forcing `bUseFaceGenPreprocessedHeads=0`. TiltedEvolution PR #764 (merged 2025-02-11) removed that, and STR 1.8.4 has it, so NPCs use their shipped FaceGen again. Keep that ini setting at its default (1). This also lifts the FaceGen reason for removing Pandorable's NPCs; its other costs remain. |
 | Native EditorID Fix | Kept off | Nothing enabled needs it. |
 | Inventory Refresh Fix | Kept off | Inventory Lag Fix already covers the wish; the author calls this a work in progress. |
 | Inventory Interface Information Injector | Kept off | Has no icon rules for the modded packs here, and it adds a plugin. |

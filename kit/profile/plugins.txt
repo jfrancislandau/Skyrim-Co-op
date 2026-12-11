@@ -71,6 +71,8 @@ Prvti HA WACCF - Delev.esp
 *TL - Alternate Perspective Patch.esp
 *Water for ENB (Shades of Skyrim).esp
 *WACCF_BashedPatchLvlListFix.esp
+*Project ja-Kha'jay- Khajiit Diversity.esp
+*JKJ - USSEP Patch.esp
 *Co-op Conflict Resolution.esp
 *LeveledListResolver.esp
 *OpenWorldLootPatch.esp

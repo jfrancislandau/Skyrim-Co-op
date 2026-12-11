@@ -26,7 +26,7 @@ effect. [CHANGE_PROCESS.md](CHANGE_PROCESS.md) explains how that is enforced.
 4. In game, press **F2** (or Right Ctrl), choose **Connect**, enter `127.0.0.1:10578` and the password.
 5. **Party**: F2 > Player Manager > Launch Party (your friend joins automatically).
 
-To stop playing: **Esc > System > Quit**, then **Main Menu** or **Desktop**. Quit is the 8th entry, after Help. (Installed Content and Mod Manager are moved below it by the generated **SkyUI System Menu Order** mod; without it, Quit is off the bottom of the list until you scroll.) Going to the Main Menu to load another save counts as loading a save: disconnect first (F2).
+To stop playing: **Esc > System > Quit**, then **Main Menu** or **Desktop**. Quit is the 8th entry, after Help. (Installed Content is moved below it by the generated **SkyUI System Menu Order** mod; without it, Quit is the 9th entry, just off the bottom of the list until you scroll.) Going to the Main Menu to load another save counts as loading a save: disconnect first (F2).
 
 Your friend does steps 1, 3 and 4, but connects to **your** address (see Networking). Before step 3 they also run `python -I tools\mantella_mirror.py join <your-address>` and leave that window open, so they hear Mantella's AI voices. See [MANTELLA.md](MANTELLA.md).
 

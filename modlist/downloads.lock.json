@@ -2031,6 +2031,32 @@
    }
   },
   {
+   "archive": "Project ja-Kha'jay-57610-4-08-1-1720830356.7z",
+   "size": 1227327371,
+   "md5": "6be0db05ab877b75792fa41f889e1e96",
+   "mod": "project-ja-khajay",
+   "mo2_name": "Project ja-Kha'jay",
+   "enabled": true,
+   "nexus": {
+    "mod": 57610,
+    "file": 520523,
+    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/57610?tab=files&file_id=520523"
+   }
+  },
+  {
+   "archive": "HOTFIX - Optimized Skeletons-57610-4-09-1757376395.7z",
+   "size": 40065,
+   "md5": "2216d4285b38ae3e5848aec140b11e22",
+   "mod": "project-ja-khajay",
+   "mo2_name": "Project ja-Kha'jay",
+   "enabled": true,
+   "nexus": {
+    "mod": 57610,
+    "file": 663829,
+    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/57610?tab=files&file_id=663829"
+   }
+  },
+  {
    "archive": "FonixData File Mod Manager Install-40971-1-0-1601510699.7z",
    "size": 3729290,
    "md5": "037da051ba9646c61f4afa54c42713bf",

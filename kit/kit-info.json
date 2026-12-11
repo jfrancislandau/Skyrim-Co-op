@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261210-1522-aae471bc6f38",
-  "host_fingerprint": "aae471bc6f38",
-  "built": "2026-12-10T15:22:26",
-  "notes": "Two small fixes. No mod changes for co-op, so Update only takes a moment and you can still play together before updating. 1) Pause menu: Quit is now on the System tab without scrolling (Esc > System > Quit, then Main Menu or Desktop). Installed Content and Mod Manager moved below it. 2) From your pull request: the co-op guide now covers the character that stops responding to keyboard and mouse (press F2 twice) and the 'Failed to load Skyrim Address Library' error (start the game with Play). CLAUDE.md now says how your pull requests are handled.",
+  "kit_id": "20261210-1609-b9928c4e6c95",
+  "host_fingerprint": "b9928c4e6c95",
+  "built": "2026-12-10T16:09:50",
+  "notes": "Added Project ja-Kha'jay (player 2's suggestion): new faces, hair and eyes for Khajiit NPCs. The Skyrim Together face bug that blocked it earlier is fixed in the version we use. It's a 1.2 GB download from Nexus (plus a small hotfix): your updater lists both. Both players must update before joining, because it adds two plugins.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"

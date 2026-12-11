@@ -3250,6 +3250,56 @@
       "post_install": "Use the same in-game options on both PCs. Load near the bottom, before Alternate Perspective."
     },
     {
+      "id": "project-ja-khajay",
+      "mo2_name": "Project ja-Kha'jay",
+      "version": "4.08.1 + 4.09 skeleton hotfix",
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/57610",
+      "nexus": {
+        "mod": 57610,
+        "file": 520523
+      },
+      "tier": "recommended",
+      "enabled": true,
+      "install_order": 1505,
+      "archives": [
+        {
+          "file": "Project ja-Kha'jay-57610-4-08-1-1720830356.7z",
+          "fomod": {
+            "Eye Glow": [
+              "Khajiit Eyes Glow (default)"
+            ],
+            "Ri'saad Replacer": [
+              "Cathay Ri'saad"
+            ],
+            "M'aiq Replacer": [
+              "Morrowind M'aiq*"
+            ],
+            "Patches": [
+              "USSEP"
+            ],
+            "Texture Resolution": [
+              "2K (Default)"
+            ],
+            "Body Mod Options": [
+              "CBBE",
+              "SoS"
+            ],
+            "Ohmes-Raht Retexture - Female": [
+              "None"
+            ],
+            "Ohmes-Raht Retexture - Male": [
+              "None"
+            ]
+          }
+        },
+        {
+          "file": "HOTFIX - Optimized Skeletons-57610-4-09-1757376395.7z",
+          "subdir": "HOTFIX - JKJ - Optimized Skeletons"
+        }
+      ],
+      "post_install": "Check BodySlide Output (CBBE option adds CalienteTools projects), regenerate Loot Patches and the fingerprint."
+    },
+    {
       "id": "fonixdata",
       "mo2_name": "FonixData Lip Sync Fix",
       "version": "latest",
@@ -3486,7 +3536,7 @@
       "mo2_name": "SkyUI System Menu Order",
       "generated": true,
       "enabled": true,
-      "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with Installed Content and Mod Manager moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
+      "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with the Installed Content and Mod Manager inserts moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
     },
     {
       "id": "xlodgen-output",

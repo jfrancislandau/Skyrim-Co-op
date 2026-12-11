@@ -1,5 +1,5 @@
 {
-  "coop_fingerprint": "aae471bc6f38",
+  "coop_fingerprint": "b9928c4e6c95",
   "target": "1.6.1170.0",
   "parts": {
     "game_exe": "1c9636207b4613254b03d76c410540e10b539dc9",
@@ -325,6 +325,14 @@
         "e1f01924c017d77c7305e9ee8cc6305ae04f1445"
       ],
       [
+        "Project ja-Kha'jay- Khajiit Diversity.esp",
+        "d3d68c284ba61854eece88f0b3535550e7b0e948"
+      ],
+      [
+        "JKJ - USSEP Patch.esp",
+        "68a8bde7fd6df593c9b5cc3650ef7fb8ebae4909"
+      ],
+      [
         "Co-op Conflict Resolution.esp",
         "2e638a287a9d532c5f7cf8ea54e4aedb8ee19f49"
       ],
@@ -334,7 +342,7 @@
       ],
       [
         "OpenWorldLootPatch.esp",
-        "6ee22fc4a83a002f864cdc0ba6ab1410817a2d47"
+        "e24127453a14820b1e615b3ee40c0943ae322b09"
       ]
     ],
     "skse_dlls": {

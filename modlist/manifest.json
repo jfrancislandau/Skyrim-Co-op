@@ -3782,7 +3782,7 @@
       "size_gb": 0.0003,
       "game_version_support": "SkyUI 6.11 on 1.6.1170; the tool refuses a SkyUI build whose System page code differs.",
       "names_verified": true,
-      "notes": "On 1.6.1130+ the System tab has 10 entries but its centered list shows only 8 with the first one highlighted, so Help and Quit were hidden below the window until scrolled."
+      "notes": "On 1.6.1130+ SkyUI inserts Installed Content (and Mod Manager when the engine asks; not here) at position 4, giving 9 System entries, but the centered list shows only 8 with the first one highlighted, so Quit was hidden below the window until scrolled. Checked in game 2026-12-10."
     },
     {
       "id": "simple-timed-block",
@@ -5337,6 +5337,43 @@
       "game_version_support": "Plugin/Papyrus only (2022).",
       "names_verified": true,
       "notes": "Load near the bottom, before Alternate Perspective."
+    },
+    {
+      "id": "project-ja-khajay",
+      "name": "Project ja-Kha'jay - Khajiit NPC Diversity Overhaul",
+      "nexus_mod_id": 57610,
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/57610",
+      "file_hint": "Main file 'Project ja-Kha'jay' 4.08.1 (file 520523, 1.1 GB FOMOD) + update 'HOTFIX - Optimized Skeletons' 4.09 (file 663829, loose skeleton .nif files inside a top folder, installed after the main file so it overwrites). FOMOD (dry-run with tools/skylib/fomod.py: all options matched): glowing eyes (default), Cathay Ri'saad and Morrowind M'aiq (defaults, no replacer plugins), patches: USSEP only (its 'AI Overhaul' patch is for AI Overhaul SSE, not Immersive Citizens), 2K textures, body options CBBE + SoS (SoS textures fit HIMBO's SOS UV), no Ohmes-Raht retextures, no FK's Diverse Racial Skeletons.",
+      "version": "4.08.1 + 4.09 skeleton hotfix",
+      "category": "npc-appearance",
+      "wish": "Khajiit NPC appearance overhaul (friend's suggestion)",
+      "tier": "recommended",
+      "kind": "mixed",
+      "plugins": [
+        "Project ja-Kha'jay- Khajiit Diversity.esp",
+        "JKJ - USSEP Patch.esp"
+      ],
+      "skse_dlls": [],
+      "requires": [],
+      "optional_requires": [
+        "ussep"
+      ],
+      "conflicts": [],
+      "patch_for": [],
+      "install_order": 1505,
+      "load_after": [
+        "ussep"
+      ],
+      "coop": {
+        "verdict": "ok",
+        "notes": "NPC face/race overhaul (FaceGen, NPC-only Khajiit races, skeleton/tail meshes). STR Mod-Compatibility #111 (potato faces after a cell change) was caused by STR forcing bUseFaceGenPreprocessedHeads=0; TiltedEvolution PR #764 (merged 2025-02-11) reverted that, and STR 1.8.4 contains it (Actor::QueueUpdate still toggles it but nothing calls it). Placed NPCs load their own record and FaceGen on each PC, so both players see the same faces as long as both run the same files. Keep bUseFaceGenPreprocessedHeads at its default (1). Pandorable's NPCs was removed for the same, now fixed, reason.",
+        "source": "https://github.com/tiltedphoques/TiltedEvolution/pull/764"
+      },
+      "must_match_between_players": true,
+      "size_gb": 1.23,
+      "game_version_support": "Assets + 2 ESL-flagged .esp plugins (form 44, HEDR 1.70), no SKSE DLL. Masters: base game + Dawnguard/Dragonborn; the patch adds USSEP.",
+      "names_verified": true,
+      "notes": "Proposed by player 2 (PRs #1 and #4). The CBBE body option adds CalienteTools (BodySlide project files): check whether the host's BodySlide batch build picks them up before shipping BodySlide Output."
     },
     {
       "id": "fonixdata",
