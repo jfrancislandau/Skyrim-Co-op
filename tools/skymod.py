@@ -10,11 +10,15 @@ Usage (run from the Skyrim project folder):
   python -I tools/skymod.py fomod <archive> [--recipe '{...}']  # preview FOMOD choices
   python -I tools/skymod.py dll <runtime> <file.dll>...         # SKSE DLL runtime support
   python -I tools/skymod.py plugin <file.esp>...                # plugin header / masters
+  python -I tools/skymod.py close-helpers [--dry-run]           # close Skyrim Together's leftover TPProcess.exe
+  python -I tools/skymod.py tidy-overwrite [--close-helpers] [--dry-run]   # after the game: move per-player files
+                                                                # from overwrite into Local Settings (per player)
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -24,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from skylib import build as bld  # noqa: E402
-from skylib import core, fomod, mo2, plugins as plg, skse  # noqa: E402
+from skylib import core, fomod, mo2, plugins as plg, procs, skse  # noqa: E402
 
 PROJECT = HERE.parent
 MO2_DIR = PROJECT / "MO2"
@@ -154,6 +158,7 @@ def cmd_build(a):
         old = stamp.read_text(encoding="utf-8") if stamp.exists() else None
         up_to_date = old == want
         if (only is None or e["id"] in only) and (a.force or not up_to_date):
+            procs.close_leftover_helpers(mod_dir)  # Skyrim Together's leftover TPProcess.exe locks its folder
             old_patches = _only_patches_changed(old, want)
             if old_patches is not None and not a.force:
                 # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
@@ -208,6 +213,115 @@ def cmd_build(a):
     for f in failed:
         print(f"  [ERROR] {f}")
     return 1 if failed else 0
+
+
+def cmd_close_helpers(a):
+    """Close Skyrim Together's leftover browser helpers (TPProcess.exe) started from this folder. They outlive the
+    game, lock the Skyrim Together mod folder and keep writing its browser cache. Nothing happens while it runs."""
+    if not procs.close_leftover_helpers(PROJECT, dry_run=a.dry_run) and not procs.running((procs.STR_GAME,)):
+        print("no leftover Skyrim Together browser helpers")
+    return 0
+
+
+# Files the game, Skyrim Together and SKSE plugins create while you play, which MO2 puts in overwrite. They belong
+# to this PC only, so tidy-overwrite moves them into the per-player "Local Settings (per player)" mod: never shipped
+# and, like overwrite, outside the fingerprint (both outrank every other mod, so the game sees the same files).
+# Everything else stays in overwrite and is listed: a tool's output (Pandora, BodySlide meshes, xEdit or Synthesis
+# plugins) belongs in its own mod, and Mantella's voice lines are watched there by mantella_mirror.py.
+# Close Skyrim Together's leftover helpers first (--close-helpers): they keep writing its browser cache into
+# overwrite, and a file one of them holds open is left where it is.
+LOCAL_SETTINGS = "Local Settings (per player)"
+PER_PLAYER_DIRS = ("shadercache/",                  # Community Shaders' compiled shaders
+                   *core.STR_RUNTIME_DIRS,           # Skyrim Together's in-game browser cache and its logs
+                   "skyrimtogetherreborn/config/",   # client settings Skyrim Together creates (CellRespawnOverrides.ini)
+                   "mcm/settings/",                  # MCM Helper's per-user settings
+                   "sound/voice/processing/")        # Mantella's lip-sync batch file
+PER_PLAYER_FILES = (("skse/plugins/", (".ini", ".toml", ".json", ".yaml", ".yml", ".log", ".txt")),  # plugin settings, logs
+                    ("calientetools/bodyslide/", (".xml", ".txt")))  # BodySlide's settings and log (not its subfolders)
+
+
+def _per_player_prefix(rel: str) -> str | None:
+    """The PER_PLAYER_* prefix that rel (lower case, overwrite-relative) falls under, if any."""
+    for d in PER_PLAYER_DIRS:
+        if rel.startswith(d):
+            return d
+    for d, exts in PER_PLAYER_FILES:
+        if rel.startswith(d) and rel.endswith(exts) and (d != "calientetools/bodyslide/" or "/" not in rel[len(d):]):
+            return d
+    return None
+
+
+def cmd_tidy_overwrite(a):
+    inst = mo2.load_instance(MO2_DIR, a.profile)
+    games = procs.running(procs.GAMES)
+    if games:
+        print(f"Skyrim is running ({', '.join(sorted({n for _, n in games}))}): overwrite is left as it is")
+        return 0
+    if a.close_helpers:
+        procs.close_leftover_helpers(PROJECT, dry_run=a.dry_run)
+    local = next((m for m in inst.mods if m.name == LOCAL_SETTINGS), None)
+    if not local or not local.enabled:
+        print(f"'{LOCAL_SETTINGS}' is not switched on in profile {inst.profile}: overwrite is left as it is")
+        return 0
+    ow = inst.overwrite_dir
+    files = sorted(p for p in ow.rglob("*") if p.is_file()) if ow.is_dir() else []
+    cand, keep = [], []
+    for p in files:
+        rel = p.relative_to(ow).as_posix()
+        pre = _per_player_prefix(rel.lower())
+        (cand if pre else keep).append((rel, pre, p))
+    # A file some mod ships is a change to that mod, not a setting of this PC: it stays where you can see it
+    shipped = set()
+    mod_dirs = [d for d in inst.mods_dir.iterdir() if d.is_dir() and d.name != LOCAL_SETTINGS] if inst.mods_dir.is_dir() else []
+    for pre in {pre for _, pre, _ in cand}:
+        for d in mod_dirs:
+            base = d / pre
+            if base.is_dir():
+                shipped.update(pre + q.relative_to(base).as_posix().lower() for q in base.rglob("*") if q.is_file())
+    dest_root = inst.mods_dir / LOCAL_SETTINGS
+    moved, busy, groups, settings = 0, [], {}, []
+    for rel, pre, p in cand:
+        if rel.lower() in shipped:
+            keep.append((rel, pre, p))
+            continue
+        if not a.dry_run:
+            dst = dest_root / rel
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(p, dst)  # same drive: a rename; a newer overwrite copy replaces the Local Settings one
+            except OSError as exc:
+                busy.append(f"{rel} ({exc.strerror or exc})")
+                continue
+        moved += 1
+        key = rel[:len(pre)].rstrip("/")
+        groups[key] = groups.get(key, 0) + 1
+        if pre == "skse/plugins/":
+            settings.append(rel)
+    if not a.dry_run and ow.is_dir():  # drop the folders the move emptied, deepest first
+        for d in sorted((d for d in ow.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    verb = "would move" if a.dry_run else "moved"
+    if moved:
+        print(f"{verb} {moved} file(s) from overwrite into '{LOCAL_SETTINGS}': "
+              + ", ".join(f"{k} {n}" for k, n in sorted(groups.items())))
+    for s in settings:  # a gameplay setting changed in game goes into its own mod (CHANGE_PROCESS.md)
+        print(f"   plugin setting: {s}")
+    for b in busy:
+        print(f"   in use, left in overwrite: {b}")
+    if keep:
+        print(f"left in overwrite, not a per-player file ({len(keep)}): move it where it belongs by hand")
+        for rel, _, _ in keep[:15]:
+            print(f"   {rel}")
+        if len(keep) > 15:
+            print(f"   ... and {len(keep) - 15} more")
+    if not files:
+        print("overwrite is empty")
+    elif not moved and not keep and not busy:
+        print("nothing to move")
+    return 0
 
 
 def cmd_bodyslide(a):
@@ -286,6 +400,9 @@ def main(argv=None):
     s = sub.add_parser("fomod"); s.add_argument("archive"); s.add_argument("--recipe"); s.set_defaults(fn=cmd_fomod)
     s = sub.add_parser("dll"); s.add_argument("runtime"); s.add_argument("files", nargs="+"); s.set_defaults(fn=cmd_dll)
     s = sub.add_parser("plugin"); s.add_argument("files", nargs="+"); s.set_defaults(fn=cmd_plugin)
+    s = sub.add_parser("close-helpers"); s.add_argument("--dry-run", action="store_true"); s.set_defaults(fn=cmd_close_helpers)
+    s = sub.add_parser("tidy-overwrite"); s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--close-helpers", action="store_true"); s.set_defaults(fn=cmd_tidy_overwrite)
     a = ap.parse_args(argv)
     return a.fn(a)
 

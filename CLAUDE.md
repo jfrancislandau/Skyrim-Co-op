@@ -41,6 +41,11 @@ failure, reboot or step the person did. The exit code says what happened:
 - `-From <zip or folder>` installs a release the host gave the person
   (offline). It is signature-checked like a download. Never use it with
   anything else.
+- `-EventFile` / `-AnswerFile` are for the person's setup window
+  (`tools\friend-setup-window.ps1`). Don't use them.
+- **FAILED: another update is already running for this folder**: the person
+  has the setup window (or another update) open. Ask them to let it finish
+  or close it, then run it again.
 - **BodySlide fails with "Cannot launch program" or access denied?** Your command
   sandbox blocks Mod Organizer's virtual file system. Ask the person to click
   **Update** in the Skyrim Co-op launcher, or to double-click `Update.cmd`. It
@@ -237,7 +242,7 @@ co-op risk and source; the host downloads, installs and tests it.
 | Path | What |
 |---|---|
 | `Update.cmd`, `tools/update.ps1` | The installer and updater (above). |
-| `Launcher.cmd`, `tools/launcher.ps1` | The Skyrim Co-op window: Play, Update, AI voice relay. |
+| `Launcher.cmd`, `tools/launcher.ps1` | The Skyrim Co-op window: Play, Update (opens the setup window), AI voice relay. While Skyrim runs it is a tray icon (dot: green fine, orange relay not connected or host update waiting) and it comes back when the game closes. Before Play and after the game it runs `skymod.py close-helpers` / `tidy-overwrite --close-helpers` (output in `.work\after-game.log`). One launcher at a time; after an update that changed it, it reopens itself. |
 | `tools/friend.py` | The stages the updater runs. `status` shows them. |
 | `tools/skymod.py`, `tools/skylib/` | The host's installer and checker (`friend.py` calls it). |
 | `modlist/install.json` | Install recipes: archives, FOMOD choices, order. |
@@ -246,5 +251,6 @@ co-op risk and source; the host downloads, installs and tests it.
 | `kit/` | Host data: MO2 config template, profile, generated outputs, the host's edits to mod files (`overrides`), one-time changes (`migrations`), the Stock Game file list, and the host's public signing key and GitHub source (`update-pubkey.xml`, `update-source.json`). |
 | `host-fingerprint.json` | What `verify` must match. |
 | `.work/update-logs/` | A log of every updater run. |
+| `tools/friend-send-logs.ps1` | The launcher's **Send logs to host**: a zip on the Desktop with the updater, SKSE crash, Skyrim Together and Mod Organizer logs and a system summary, passwords removed. For a problem you can't fix, run it (`powershell -ExecutionPolicy Bypass -File tools\friend-send-logs.ps1`) and have the person send the zip to the host. |
 | `COOP_GUIDE.md` | How to play together. |
 | `DOWNLOADS.md` | The download list, readable by people. |

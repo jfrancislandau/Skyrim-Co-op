@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from skylib import build as bld  # noqa: E402
 from skylib import core  # noqa: E402
+from skylib import procs  # noqa: E402
 
 PROJECT = HERE.parent
 KIT = PROJECT / "kit"
@@ -699,6 +700,7 @@ def cmd_prune(a) -> int:
             continue
         only_meta = all(p.name == "meta.ini" for p in d.iterdir())
         if (d / ".skymod-stamp").exists() or d.name in prev_gen or (d.name.endswith("_separator") and only_meta):
+            procs.close_leftover_helpers(d)  # Skyrim Together's leftover TPProcess.exe would lock its folder
             shutil.rmtree(d)
             removed.append(d.name)
     for n in removed:

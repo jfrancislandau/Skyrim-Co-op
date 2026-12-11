@@ -5,6 +5,9 @@ Skyrim co-op kit: one-click installer and rolling updater for the second player'
   Update.cmd -Check                    only check whether the host has published something newer
   Update.cmd -From <zip|folder|url>    use that release instead of GitHub (offline, or a file the host sent)
   Update.cmd -NoPause -Unattended      for scripts and Claude: never waits for a person
+  -EventFile <f> -AnswerFile <f>       for the setup window (tools\friend-setup-window.ps1), which runs this hidden:
+                                       what happens goes to <f> as JSON lines, and the person's answers come back
+                                       from the window instead of the keyboard (see "events" below)
 
 Every run does the same steps and skips whatever is already done, so it is always safe to run again
 (after a reboot, a closed window, or a failed download):
@@ -26,11 +29,14 @@ param(
     [switch]$NoPause,
     [switch]$Unattended,
     [string]$DownloadsDir,
-    [string]$StagedRelease
+    [string]$StagedRelease,
+    [string]$EventFile,
+    [string]$AnswerFile
 )
 
-$UpdaterVersion = 1
+$UpdaterVersion = 2
 $ErrorActionPreference = 'Stop'
+if (-not $DownloadsDir -and $env:SKYCOOP_DOWNLOADS_DIR) { $DownloadsDir = $env:SKYCOOP_DOWNLOADS_DIR }   # testing only: never the real Downloads
 $Root = Split-Path -Parent $PSScriptRoot
 $Work = Join-Path $Root '.work'
 $UpdDir = Join-Path $Work 'update'
@@ -42,18 +48,105 @@ $PubKeyFile = Join-Path $Root 'kit\update-pubkey.xml'
 $SourceFile = Join-Path $Root 'kit\update-source.json'
 $Profile_ = Join-Path $Root 'MO2\profiles\Coop'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
-$Interactive = (-not $Unattended) -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+# $Gui: a person answers through the setup window instead of this (hidden) console
+$Gui = (-not $Unattended) -and [bool]$AnswerFile
+$Interactive = (-not $Unattended) -and ($Gui -or ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected))
 $script:Python = $null
 $script:Transcript = $false
+$script:LogFile = $null
+$script:FailText = $null
+$script:Mutex = $null
+$script:OnFriendLine = $null
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $ProgressPreference = 'SilentlyContinue'   # Windows PowerShell's progress bar makes downloads 10x slower
 try { [Console]::OutputEncoding = $Utf8 } catch {}
 
+# ------------------------------------------------------------------ events for the setup window
+# With -EventFile, everything this window shows also goes to that file, one JSON object per line ("t" says what):
+#   log     {text, color}                 a line of output
+#   stage   {id, state, text}             id: release prereqs depots mo2 stock downloads install bodyslide verify
+#                                         shortcut; state: current, done or failed
+#   release {latest, built, notes, installed}
+#   ask     {id, kind, ...}               the person is needed. kind: confirm {text, detail}, person {text, items,
+#                                         links}, steam {lines, detail}, downloads {items: archive mod size url}
+#   note    {id, text}                    news for the open question (the Steam check)
+#   dl      {id, archive, state}          a Nexus page was opened, or its file arrived (state: opened, done)
+#   finish  {code, text, log}             the end, with the exit code below
+# With -AnswerFile the window appends {"id": <ask id>, "answer": ...} lines there: confirm: yes/no; person and
+# steam: check/stop; downloads: more/all/reopen/open (with "archive")/stop.
+$script:AnswerPos = 0
+$script:AskSeq = 0
+$script:WindowPid = 0
+if ($env:SKYCOOP_WINDOW_PID) { [void][int]::TryParse($env:SKYCOOP_WINDOW_PID, [ref]$script:WindowPid) }
+
+function Emit([hashtable]$E) {
+    if (-not $EventFile) { return }
+    $line = (ConvertTo-Json -InputObject $E -Compress -Depth 6) + "`n"
+    for ($i = 0; $i -lt 40; $i++) {
+        try { [IO.File]::AppendAllText($EventFile, $line, $Utf8); return } catch { Start-Sleep -Milliseconds 50 }
+    }
+}
+
+function Set-Stage([string]$Id, [string]$State, [string]$Text = '') { Emit @{ t = 'stage'; id = $Id; state = $State; text = $Text } }
+
+function Read-Answers {
+    <# The window's answers that arrived since the last call. #>
+    $out = New-Object System.Collections.Generic.List[object]
+    if (-not $AnswerFile -or -not (Test-Path -LiteralPath $AnswerFile)) { return , $out }
+    try {
+        $fs = New-Object IO.FileStream($AnswerFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        try {
+            if ($fs.Length -le $script:AnswerPos) { return , $out }
+            [void]$fs.Seek($script:AnswerPos, [IO.SeekOrigin]::Begin)
+            $buf = New-Object byte[] ([int]($fs.Length - $script:AnswerPos))
+            $n = $fs.Read($buf, 0, $buf.Length)
+        } finally { $fs.Dispose() }
+    } catch { return , $out }
+    if ($n -le 0) { return , $out }
+    $last = [Array]::LastIndexOf($buf, [byte]10, $n - 1)
+    if ($last -lt 0) { return , $out }   # only whole lines
+    $script:AnswerPos += $last + 1
+    foreach ($l in $Utf8.GetString($buf, 0, $last).Split("`n")) {
+        if ($l.Trim()) { try { $out.Add(($l | ConvertFrom-Json)) } catch {} }
+    }
+    return , $out
+}
+
+function New-Question([string]$Kind, [hashtable]$Data) {
+    <# Show the person a question in the window. Returns its id, for Wait-Answer. #>
+    $script:AskSeq++
+    $id = '{0}-{1}' -f $PID, $script:AskSeq   # the process id keeps ids unique when a newer updater takes over
+    $Data.t = 'ask'; $Data.kind = $Kind; $Data.id = $id
+    Emit $Data
+    return $id
+}
+
+function Wait-Answer([string]$Id, [double]$Seconds = -1) {
+    <# The window's answer to question $Id (an object with .answer), or $null after $Seconds (-1: no limit). #>
+    $until = [datetime]::MaxValue
+    if ($Seconds -ge 0) { $until = (Get-Date).AddSeconds($Seconds) }
+    $n = 0
+    while ((Get-Date) -lt $until) {
+        foreach ($a in (Read-Answers)) { if ([string]$a.id -eq $Id) { return $a } }
+        $n++
+        if ($n % 20 -eq 0 -and $script:WindowPid -gt 0 -and -not (Get-Process -Id $script:WindowPid -ErrorAction SilentlyContinue)) {
+            Finish 2 'The setup window was closed. Nothing is lost: open it again to continue.'
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    return $null
+}
+
+function Open-Url([string]$Url) {
+    if ($env:SKYCOOP_NO_BROWSER) { Say "   (testing, SKYCOOP_NO_BROWSER: not opening $Url)" 'DarkGray'; return }   # testing only
+    Start-Process $Url
+}
+
 # ------------------------------------------------------------------ output
-function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
-function Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
-function Person([string]$Text) { Write-Host ''; Write-Host "YOUR TURN: $Text" -ForegroundColor Yellow }
+function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color; Emit @{ t = 'log'; text = $Text; color = $Color } }
+function Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan; Emit @{ t = 'log'; text = "== $Text"; color = 'Cyan' } }
+function Person([string]$Text) { Write-Host ''; Write-Host "YOUR TURN: $Text" -ForegroundColor Yellow; Emit @{ t = 'log'; text = "YOUR TURN: $Text"; color = 'Yellow' } }
 
 function Finish([int]$Code, [string]$Text) {
     if ($Text) {
@@ -62,14 +155,17 @@ function Finish([int]$Code, [string]$Text) {
         Write-Host ''
         Write-Host $Text -ForegroundColor $color
     }
+    $t = $Text; if (-not $t) { $t = $script:FailText }
+    Emit @{ t = 'finish'; code = $Code; text = $t; log = $script:LogFile }
     if ($script:Transcript) { try { Stop-Transcript | Out-Null } catch {} }
-    if ($Interactive -and -not $NoPause) { [void](Read-Host 'Press Enter to close this window') }
+    if ($Interactive -and -not $NoPause -and -not $Gui) { [void](Read-Host 'Press Enter to close this window') }
     exit $Code
 }
 
-function Ask([string]$Question) {
+function Ask([string]$Question, [string]$Detail = '') {
     # Yes unless the person types n. Without a person (Claude, scripts) the answer is yes: they ran the updater.
     if (-not $Interactive) { return $true }
+    if ($Gui) { return ([string](Wait-Answer (New-Question 'confirm' @{ text = $Question; detail = $Detail })).answer -eq 'yes') }
     $a = Read-Host "$Question [Y/n]"
     return -not ($a -match '^\s*n')
 }
@@ -77,6 +173,24 @@ function Ask([string]$Question) {
 function Wait-Person([string]$Text) {
     if (-not $Interactive) { Finish 2 'Waiting for the person: do the step above, then run Update again.' }
     [void](Read-Host $Text)
+}
+
+function Lock-Folder {
+    <# One update at a time per kit folder: the setup window, the launcher and Update.cmd could all start one. #>
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $key = ([BitConverter]::ToString($sha.ComputeHash($Utf8.GetBytes($Root.TrimEnd('\').ToLowerInvariant())))).Replace('-', '').Substring(0, 16).ToLowerInvariant()
+    $sha.Dispose()
+    $script:Mutex = New-Object System.Threading.Mutex($false, "Local\SkyrimCoopUpdate_$key")
+    $got = $false
+    try { $got = $script:Mutex.WaitOne(0) } catch { $got = $true }   # abandoned by an updater that was closed: ours now
+    if (-not $got) {
+        $script:Mutex.Dispose(); $script:Mutex = $null
+        throw 'another update is already running for this folder (in the setup window or another window). Let it finish (or close it), then run Update again.'
+    }
+}
+
+function Unlock-Folder {
+    if ($script:Mutex) { try { $script:Mutex.ReleaseMutex() } catch {}; $script:Mutex.Dispose(); $script:Mutex = $null }
 }
 
 # ------------------------------------------------------------------ files and json
@@ -190,12 +304,12 @@ function Install-WithWinget([string]$Id, [string]$What, [switch]$User) {
         Person "$What is missing and this PC has no winget to install it. Install $What yourself, then run Update again."
         Finish 2 'Waiting for the person.'
     }
-    if (-not (Ask "Install $What now (with winget)?")) { Finish 2 "$What is needed. Run Update again when you want to install it." }
+    if (-not (Ask "Install $What now (with winget)?" 'Windows may ask you to approve the install: click Yes there.')) { Finish 2 "$What is needed. Run Update again when you want to install it." }
     Say "installing $What (approve the Windows prompt if one appears) ..."
     $a = @('install', '-e', '--id', $Id, '--accept-package-agreements', '--accept-source-agreements')
     if ($User) { $a += @('--scope', 'user') }
     $ErrorActionPreference = 'Continue'
-    & winget @a 2>&1 | ForEach-Object { $l = "$_".Trim(); if ($l -and $l -notmatch '^[\-\\|/ ]+$' -and $l -notmatch '[\u2580-\u259F]') { Write-Host "   $l" } }
+    & winget @a 2>&1 | ForEach-Object { $l = "$_".Trim(); if ($l -and $l -notmatch '^[\-\\|/ ]+$' -and $l -notmatch '[\u2580-\u259F]') { Say "   $l" } }
     return $LASTEXITCODE
 }
 
@@ -215,7 +329,11 @@ function Ensure-Python {
 function Invoke-Friend([string[]]$A) {
     <# Run tools\friend.py, showing its output. Returns the exit code. #>
     $ErrorActionPreference = 'Continue'
-    & $script:Python -I -u $FriendPy $A 2>&1 | ForEach-Object { Write-Host "   $_" }
+    & $script:Python -I -u $FriendPy $A 2>&1 | ForEach-Object {
+        $l = "$_"
+        Say "   $l"
+        if ($script:OnFriendLine) { & $script:OnFriendLine $l }
+    }
     return $LASTEXITCODE
 }
 
@@ -409,7 +527,8 @@ function Invoke-Migrations([string]$Phase) {
     $kit = @{
         Root = $Root; MO2 = (Join-Path $Root 'MO2'); Profile = $Profile_; Mods = (Join-Path $Root 'MO2\mods')
         StockGame = (Join-Path $Root 'MO2\Stock Game'); Downloads = (Join-Path $Root 'MO2\downloads')
-        Python = $script:Python; Interactive = $Interactive; Desktop = [Environment]::GetFolderPath('Desktop')
+        # Interactive: a console a person can answer (Read-Host); false under the setup window, which runs this hidden
+        Python = $script:Python; Interactive = ($Interactive -and -not $Gui); Desktop = [Environment]::GetFolderPath('Desktop')
     }
     foreach ($m in Get-ChildItem -LiteralPath $dir -Filter '*.ps1' -File | Sort-Object Name) {
         $after = $m.Name -like '*.after.ps1'
@@ -441,9 +560,18 @@ function Ensure-Prerequisites {
         if ($auto.Count -gt 0) { throw "could not install: $(($auto | ForEach-Object { $_.name }) -join ', ')" }
         Person 'these need you (this window cannot do them):'
         foreach ($p in $manual) { Say "   - $($p.name): $($p.detail)" 'Yellow' }
+        if ($Gui) {
+            $links = @()
+            if ($manual | Where-Object { $_.name -eq 'Steam' }) { $links += @{ label = 'Get Steam'; url = 'https://store.steampowered.com/about/' } }
+            if ($manual | Where-Object { $_.name -eq 'Skyrim Special Edition (Steam)' }) { $links += @{ label = 'Install Skyrim in Steam'; url = 'steam://install/489830' } }
+            $id = New-Question 'person' @{ text = 'These need you: setup cannot do them by itself.'; links = $links
+                                           items = @($manual | ForEach-Object { "$($_.name): $($_.detail)" }) }
+            if ([string](Wait-Answer $id).answer -eq 'stop') { Finish 2 'Stopped for now. When that is done, run it again: it continues where it stopped.' }
+            continue
+        }
         if ($Interactive) {
-            if ($manual | Where-Object { $_.name -eq 'Steam' }) { Start-Process 'https://store.steampowered.com/about/' }
-            elseif ($manual | Where-Object { $_.name -eq 'Skyrim Special Edition (Steam)' }) { Start-Process 'steam://install/489830' }
+            if ($manual | Where-Object { $_.name -eq 'Steam' }) { Open-Url 'https://store.steampowered.com/about/' }
+            elseif ($manual | Where-Object { $_.name -eq 'Skyrim Special Edition (Steam)' }) { Open-Url 'steam://install/489830' }
         }
         Wait-Person 'Press Enter here when that is done'
     }
@@ -458,7 +586,20 @@ function Ensure-Depots($s) {
         Say '   Steam must be running and signed in to the account that owns Skyrim Special Edition.'
         foreach ($l in $s.depot_lines) { Say "      $l" 'White' }
         if (-not $Interactive) { Finish 2 'Waiting for the person: paste those lines into Steam''s console (steam://open/console), then run Update again.' }
-        Start-Process 'steam://open/console'
+        if ($Gui) {
+            # The window has the console and copy buttons; this checks every 30 seconds, or when it says "check".
+            $id = New-Question 'steam' @{ lines = @($s.depot_lines); detail = @((Get-Stage $s 'steam_depots').detail) }
+            while ($true) {
+                $a = Wait-Answer $id 30
+                if ($a -and [string]$a.answer -eq 'stop') { Finish 2 'Stopped for now. Run it again after the Steam step: it continues where it stopped.' }
+                Emit @{ t = 'note'; id = $id; text = 'Checking the Steam files ...' }
+                $s = Get-Status
+                if ((Get-Stage $s 'steam_depots').ok) { Say '   both Steam depots are here' 'Green'; return $s }
+                Emit @{ t = 'note'; id = $id; text = ('Not there yet (checked {0}; checking again every 30 seconds): {1}' -f
+                                                       (Get-Date).ToString('h:mm tt'), (@((Get-Stage $s 'steam_depots').detail) -join '; ')) }
+            }
+        }
+        Open-Url 'steam://open/console'
         foreach ($l in $s.depot_lines) {
             try { Set-Clipboard -Value $l } catch {}
             Say ''
@@ -472,7 +613,7 @@ function Ensure-Depots($s) {
 function Format-Size([double]$Bytes) {
     if ($Bytes -ge 1GB) { return '{0:N2} GB' -f ($Bytes / 1GB) }
     if ($Bytes -ge 1MB) { return '{0:N1} MB' -f ($Bytes / 1MB) }
-    return '{0:N0} KB' -f [Math]::Max(1, $Bytes / 1KB)
+    return '{0:N0} KB' -f [Math]::Max([double]1, $Bytes / 1KB)
 }
 
 function Get-Missing {
@@ -485,6 +626,50 @@ function Invoke-Adopt {
     $a = @('adopt'); if ($DownloadsDir) { $a += @('--from', $DownloadsDir) }
     foreach ($l in (Invoke-FriendQuiet $a)) {
         if ($l -match '^adopted ') { Say "   got $($l.Substring(8))" 'Green' }
+    }
+}
+
+function Wait-Downloads($Miss) {
+    <# The setup window's version of the loop in Ensure-Downloads: the same 4 pages at a time and the same pickup,
+       with the window's buttons instead of keys, and a "dl" event for each page opened and each file that arrives. #>
+    $all = @($Miss)
+    $id = New-Question 'downloads' @{ items = @($all | ForEach-Object { @{ archive = $_.archive; mod = $_.mod; size = $_.size; url = $_.url } }) }
+    $opened = @{}; $done = @{}; $inFlight = 4
+    while ($true) {
+        $waiting = @($Miss | Where-Object { $opened.ContainsKey($_.archive) })
+        $toOpen = @($Miss | Where-Object { -not $opened.ContainsKey($_.archive) })
+        $n = [Math]::Max(0, $inFlight - $waiting.Count)
+        foreach ($x in ($toOpen | Select-Object -First $n)) {
+            Open-Url $x.url; $opened[$x.archive] = $true
+            Emit @{ t = 'dl'; id = $id; archive = $x.archive; state = 'opened' }
+        }
+        $a = Wait-Answer $id 8
+        if ($a) {
+            switch ([string]$a.answer) {
+                'stop' { Finish 2 'Stopped for now. Finished downloads are kept: run it again to continue where you left off.' }
+                'more' { $inFlight = $waiting.Count + 4 }
+                'all' { $inFlight = 100000 }
+                'reopen' { foreach ($x in $waiting) { Open-Url $x.url } }
+                'open' {
+                    $x = @($Miss | Where-Object { $_.archive -eq [string]$a.archive }) | Select-Object -First 1
+                    if ($x) {
+                        Open-Url $x.url
+                        if (-not $opened.ContainsKey($x.archive)) { $opened[$x.archive] = $true; Emit @{ t = 'dl'; id = $id; archive = $x.archive; state = 'opened' } }
+                    }
+                }
+            }
+        }
+        Invoke-Adopt
+        $Miss = @(Get-Missing)
+        $left = @{}
+        foreach ($x in $Miss) { $left[$x.archive] = $true }
+        foreach ($x in $all) {
+            if (-not $left.ContainsKey($x.archive) -and -not $done.ContainsKey($x.archive)) {
+                $done[$x.archive] = $true
+                Emit @{ t = 'dl'; id = $id; archive = $x.archive; state = 'done' }
+            }
+        }
+        if ($Miss.Count -eq 0) { Say '   all downloads are here' 'Green'; return }
     }
 }
 
@@ -506,6 +691,7 @@ function Ensure-Downloads {
     Say '   3. Leave the files in your Downloads folder. This window picks each one up when it finishes and opens the next page.'
     foreach ($x in $miss) { Say ("      {0,-40} {1,10}  {2}" -f $x.mod, (Format-Size $x.size), $x.url) }
     if (-not $Interactive) { Finish 2 'Waiting for the person: download the files above, then run Update again.' }
+    if ($Gui) { Wait-Downloads $miss; return }
     Say ''
     Say 'Keys: [N] open the next page now   [A] open all remaining pages   [R] reopen pages still waiting   [Q] stop for now' 'White'
     $opened = @{}
@@ -514,7 +700,7 @@ function Ensure-Downloads {
         $waiting = @($miss | Where-Object { $opened.ContainsKey($_.archive) })
         $toOpen = @($miss | Where-Object { -not $opened.ContainsKey($_.archive) })
         $n = [Math]::Max(0, $inFlight - $waiting.Count)
-        foreach ($x in ($toOpen | Select-Object -First $n)) { Start-Process $x.url; $opened[$x.archive] = $true }
+        foreach ($x in ($toOpen | Select-Object -First $n)) { Open-Url $x.url; $opened[$x.archive] = $true }
         Say ("   {0} file(s) still to come; {1} page(s) open and waiting" -f $miss.Count, @($miss | Where-Object { $opened.ContainsKey($_.archive) }).Count)
         $deadline = (Get-Date).AddSeconds(15)
         while ((Get-Date) -lt $deadline) {
@@ -523,7 +709,7 @@ function Ensure-Downloads {
                 if ($k -eq 'Q') { Finish 2 'Stopped. Finished files are kept: run Update again to continue where you left off.' }
                 if ($k -eq 'N') { $inFlight++ ; break }
                 if ($k -eq 'A') { $inFlight = 100000; break }
-                if ($k -eq 'R') { foreach ($x in $waiting) { Start-Process $x.url }; break }
+                if ($k -eq 'R') { foreach ($x in $waiting) { Open-Url $x.url }; break }
             }
             Start-Sleep -Milliseconds 250
         }
@@ -571,7 +757,8 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $Work 'update-logs') | Out-Null
     if (-not $Check) {
         try {
-            Start-Transcript -Path (Join-Path $Work ("update-logs\update-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))) | Out-Null
+            $script:LogFile = Join-Path $Work ("update-logs\update-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            Start-Transcript -Path $script:LogFile | Out-Null
             $script:Transcript = $true
         } catch {}
     }
@@ -581,9 +768,11 @@ try {
     if (-not $installed -and $info) { $installed = [string]$info.kit_id }
 
     if (-not $Check) {
-        Write-Host ''
-        Write-Host 'Skyrim co-op: install and update' -ForegroundColor White
-        Write-Host "folder: $Root"
+        Say ''
+        Say 'Skyrim co-op: install and update' 'White'
+        Say "folder: $Root"
+        Set-Stage 'release' 'current' "Getting the host's latest release"
+        Lock-Folder
         Step "Getting the host's latest release"
     }
     try { $r = Get-Release }
@@ -604,6 +793,7 @@ try {
     }
     Say "   release $latest, built $($rel.built), signature OK" 'Green'
     if ($rel.notes -and $latest -ne $installed) { Say "   what's new: $($rel.notes)" 'White' }
+    Emit @{ t = 'release'; latest = $latest; built = [string]$rel.built; notes = [string]$rel.notes; installed = [string]$installed }
 
     # A newer updater comes first: install it and hand this run over to it.
     $newUpdater = Join-Path $r.dir 'tools\update.ps1'
@@ -617,7 +807,10 @@ try {
         if ($NoPause) { $pass += '-NoPause' }
         if ($Unattended) { $pass += '-Unattended' }
         if ($DownloadsDir) { $pass += @('-DownloadsDir', $DownloadsDir) }
+        if ($EventFile) { $pass += @('-EventFile', $EventFile) }
+        if ($AnswerFile) { $pass += @('-AnswerFile', $AnswerFile) }
         if ($script:Transcript) { try { Stop-Transcript | Out-Null } catch {}; $script:Transcript = $false }
+        Unlock-Folder   # the new updater takes the lock
         & (Get-Process -Id $PID).Path @pass
         exit $LASTEXITCODE
     }
@@ -629,35 +822,59 @@ try {
     $script:State.release = $latest
     $script:State.applied = (Get-Date).ToString('s')
     Save-State
+    Set-Stage 'release' 'done' "release $latest"
 
+    Set-Stage 'prereqs' 'current' 'Checking Python, 7-Zip and Visual C++'
     Ensure-Python
     Say "   Python: $($script:Python)"
     Invoke-Migrations 'before'
     $s = Ensure-Prerequisites
+    Set-Stage 'prereqs' 'done'
+    Set-Stage 'depots' 'current' "Checking the game files from Steam"
     $s = Ensure-Depots $s
+    Set-Stage 'depots' 'done'
+    Set-Stage 'mo2' 'current' 'Mod Organizer 2.5.2'
     if (-not (Get-Stage $s 'mo2').ok) { Step 'Mod Organizer'; Require-Friend @('mo2') }
+    Set-Stage 'mo2' 'done'
+    Set-Stage 'stock' 'current' 'A private copy of the game'
     if (-not (Get-Stage $s 'stock_game').ok) { Step 'Stock Game (a private copy of the game)'; Require-Friend @('stock-game') }
+    Set-Stage 'stock' 'done'
+    Set-Stage 'downloads' 'current' 'Mod downloads'
     Ensure-Downloads
+    Set-Stage 'downloads' 'done'
+    Set-Stage 'install' 'current' 'Installing the mods'
     $prev = @(); if (Test-Path -LiteralPath $Snapshot) { $prev = @('--previous', $Snapshot) }
     Step 'Removing what the host dropped'
     Require-Friend (@('prune') + $prev)
     Step 'Installing'
+    # friend.py install rebuilds the BodySlide meshes near its end: show that as its own step
+    $script:BodySlideSeen = $false
+    $script:OnFriendLine = { param($l) if (-not $script:BodySlideSeen -and $l -match 'BodySlide body meshes') {
+        $script:BodySlideSeen = $true; Set-Stage 'install' 'done'; Set-Stage 'bodyslide' 'current' 'BodySlide body meshes' } }
     Require-Friend (@('install') + $prev)
+    $script:OnFriendLine = $null
     Invoke-Migrations 'after'
-    Ensure-Shortcut
+    Set-Stage 'install' 'done'
+    Set-Stage 'bodyslide' 'done'
+    Set-Stage 'verify' 'current' 'Checking this PC against the host'
     Step 'Checking this PC against the host'
     $code = Invoke-Friend @('verify')
     $script:State.verified_release = $latest
     $script:State.identical = ($code -eq 0)
     Save-State
+    if ($code -eq 0) { Set-Stage 'verify' 'done' } else { Set-Stage 'verify' 'failed' 'differences from the host' }
+    Set-Stage 'shortcut' 'current' 'Desktop shortcut'
+    Ensure-Shortcut
+    Set-Stage 'shortcut' 'done'
     if ($code -eq 0) {
         Finish 0 "All done: this PC matches the host (release $latest). Play from the 'Skyrim Co-op' shortcut."
     }
     Finish 1 "This PC does not match the host yet. Send the host .work\update-logs (newest file) and my-fingerprint.json."
 } catch {
-    Write-Host ''
-    Write-Host "FAILED: $($_.Exception.Message)" -ForegroundColor Red
-    if ($_.InvocationInfo) { Write-Host "   at line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim())" -ForegroundColor DarkGray }
-    Write-Host 'Nothing is lost: fix what it says (or send the host the newest file in .work\update-logs) and run Update again.'
+    $script:FailText = "FAILED: $($_.Exception.Message)"
+    Say ''
+    Say $script:FailText 'Red'
+    if ($_.InvocationInfo) { Say "   at line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim())" 'DarkGray' }
+    Say 'Nothing is lost: fix what it says (or send the host the newest file in .work\update-logs) and run Update again.'
     Finish 1 ''
 }

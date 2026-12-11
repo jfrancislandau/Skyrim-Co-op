@@ -13,11 +13,12 @@ audio (and lip sync) the host hears, and STR syncs the subtitle text itself.
   python -I tools/mantella_mirror.py check             # host: is everything ready?
   python -I tools/mantella_mirror.py host              # host, every session: serve voice lines (TCP 10579)
   python -I tools/mantella_mirror.py join HOST [--save]  # friend, every session: receive them
+  python -I tools/mantella_mirror.py boost IN.wav [OUT.wav]  # measure (and raise) one line's loudness
 
 The shared secret is the Skyrim Together server password (sPassword in
 Server/config/STServer.ini). The host reads it from there; the friend passes
 --password, or is asked once and can keep it with --save (stored in .work/).
-Standard library only.
+Standard library only, except the host's voice loudness step (numpy; see VOICE_TARGET_LUFS).
 """
 from __future__ import annotations
 
@@ -65,6 +66,20 @@ POLL = 0.01
 SETTLE = 0.015
 PING_EVERY = 5.0
 CLIENT_TIMEOUT = 20.0
+
+# Voice loudness (host only). Piper writes every line peak-normalized, at about -18 LUFS (vanilla voice files are
+# about -20), so the file is not what makes Mantella quiet: the game plays its lines with Say() as positional speech
+# from the NPC, outside the dialogue menu, and a recording in the Resting Pilgrim on 2026-12-10 caught them at 1/5
+# to 1/3 of the inn's other sound (a gain of 0.1-0.2 from file to speakers). Likely cause: the engine plays speech
+# it does not "highlight" 12 dB quieter while other speech overlaps (fNonHighlightSpeechAtten:Audio, default 12;
+# not tested in game yet). The host relay raises each new line to VOICE_TARGET_LUFS behind a look-ahead limiter
+# (VOICE_CEILING_DB) right after Mantella writes it, before the game plays it (the game starts a line 0.5 s or more
+# after the file appears; this takes about 0.1 s), and sends the friend that same louder file. Piper's lines are
+# already at full scale, so the limiter, not the gain, sets how far this can go: -12 LUFS (+5 to +6 LU) keeps the
+# limiter's pull moderate. `host --voice-target 0` turns it off. If the game-side cause gets fixed, lower this.
+VOICE_TARGET_LUFS = -12.0
+VOICE_CEILING_DB = -1.0
+VOICE_MAX_GAIN_DB = 10.0
 
 OLLAMA = "http://127.0.0.1:11434"
 OLLAMA_BASE_MODEL = "qwen3.5:9b"
@@ -199,10 +214,11 @@ def wav_complete(data: bytes) -> bool:
 class Watcher(threading.Thread):
     """Polls the voice slots (mod folder and overwrite) and hands every new, fully written file to on_change."""
 
-    def __init__(self, dirs: list[Path], on_change):
+    def __init__(self, dirs: list[Path], on_change, transform=None):
         super().__init__(daemon=True)
         self.dirs = dirs
         self.on_change = on_change
+        self.transform = transform  # (path, name, data) -> new data or None, before anyone gets the file
         self.seen: dict[Path, tuple[int, int]] = {}
         self.unsettled_since: dict[Path, float] = {}
         self.last_sha: dict[str, str] = {}
@@ -269,6 +285,11 @@ class Watcher(threading.Thread):
                     if data is None:
                         continue  # still being written: look again next poll
                     self.seen[p] = sig
+                    if self.transform:
+                        new = self.transform(p, name, data)
+                        if new is not None:
+                            data = new
+                            self.seen[p] = self._sig(p) or sig  # its own rewrite is not a new line
                     sha = hashlib.sha1(data).hexdigest()
                     if self.last_sha.get(name) == sha:
                         continue
@@ -308,13 +329,33 @@ class Client:
 
 
 class Host:
-    def __init__(self, secret: str, port: int, dirs: list[Path], bind: str = "0.0.0.0"):
+    def __init__(self, secret: str, port: int, dirs: list[Path], bind: str = "0.0.0.0",
+                 voice_target: float | None = None):
         self.secret = secret
         self.port = port
         self.bind = bind
+        self.voice_target = voice_target
         self.clients: list[Client] = []
         self.clients_lock = threading.Lock()
-        self.watcher = Watcher(dirs, self.broadcast)
+        self.watcher = Watcher(dirs, self.broadcast, self.louder if voice_target is not None else None)
+
+    def louder(self, p: Path, name: str, data: bytes) -> bytes | None:
+        """Raise a new voice line's loudness in place before the game plays it (see VOICE_TARGET_LUFS)."""
+        if self.voice_target is None or not name.endswith(".wav"):
+            return None
+        t0 = time.perf_counter()
+        try:
+            r = boost_voice(data, self.voice_target)
+        except Exception as e:  # the sound step must never stop the relay
+            log(f"voice loudness step failed ({type(e).__name__}: {e}): lines play as Mantella wrote them")
+            self.voice_target = None
+            return None
+        if r is None:
+            return None
+        new, before, after = r
+        where = "" if replace_now(p, new) else " (the game already had it open: only the friend's copy is louder)"
+        log(f"louder {name}: {before:.1f} -> {after:.1f} LUFS in {(time.perf_counter() - t0) * 1000:.0f} ms{where}")
+        return new
 
     def broadcast(self, name: str, data: bytes, mtime_ns: int) -> None:
         lag_ms = (time.time_ns() - mtime_ns) / 1e6
@@ -473,7 +514,15 @@ def cmd_host(a) -> int:
     extra = [str(d.relative_to(MO2)) for d in dirs[2:]] if not a.watch else []
     if extra:
         log("also watching other copies of the voice folder: " + "; ".join(extra))
-    host = Host(secret, a.port, dirs, a.bind)
+    target = a.voice_target if a.voice_target else None
+    if target is not None:
+        try:
+            import numpy  # noqa: F401
+            log(f"Mantella's lines are raised to {target:g} LUFS before the game plays them (--voice-target 0: off)")
+        except ImportError:
+            log("numpy is missing, so Mantella's lines play as quiet as Piper wrote them: pip install numpy")
+            target = None
+    host = Host(secret, a.port, dirs, a.bind, target)
     stop = threading.Event()
     if not a.no_warm:
         threading.Thread(target=keep_warm, args=(stop,), daemon=True).start()
@@ -491,6 +540,148 @@ def cmd_host(a) -> int:
     finally:
         stop.set()
         time.sleep(0.2)
+    return 0
+
+
+def replace_now(target: Path, data: bytes) -> bool:
+    """Swap target's content in one step; False (target unchanged) when something holds it open."""
+    tmp = target.with_name(f".{target.name}.louder-tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+        return True
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+# ---------------------------------------------------------------- voice loudness (host, numpy)
+
+def _k_weighting(n: int, fs: int):
+    """ITU-R BS.1770 K-weighting (high shelf, then high pass) as the frequency response of an n-point rfft."""
+    import numpy as np
+    zi = np.exp(-2j * np.pi * np.arange(n // 2 + 1) / n)  # z^-1 at every bin
+
+    def biquad(b, a):
+        return (b[0] + b[1] * zi + b[2] * zi * zi) / (a[0] + a[1] * zi + a[2] * zi * zi)
+
+    w0 = 2 * np.pi * 1681.9744509555319 / fs  # filter parameters as in pyloudnorm, valid at any sample rate
+    big_a, c = 10 ** (3.99984385397 / 40), np.cos(w0)
+    al, sa = np.sin(w0) / (2 * 0.7071752369554193), np.sqrt(10 ** (3.99984385397 / 40))
+    shelf = biquad((big_a * ((big_a + 1) + (big_a - 1) * c + 2 * sa * al), -2 * big_a * ((big_a - 1) + (big_a + 1) * c),
+                    big_a * ((big_a + 1) + (big_a - 1) * c - 2 * sa * al)),
+                   ((big_a + 1) - (big_a - 1) * c + 2 * sa * al, 2 * ((big_a - 1) - (big_a + 1) * c),
+                    (big_a + 1) - (big_a - 1) * c - 2 * sa * al))
+    w0 = 2 * np.pi * 38.13547087613982 / fs
+    c, al = np.cos(w0), np.sin(w0) / (2 * 0.5003270373253953)
+    return shelf * biquad(((1 + c) / 2, -(1 + c), (1 + c) / 2), (1 + al, -2 * c, 1 - al))
+
+
+def loudness(x, fs: int) -> float:
+    """Integrated loudness in LUFS (BS.1770-4, one channel) of samples x in [-1, 1]."""
+    import numpy as np
+    n = 1 << int(np.ceil(np.log2(len(x) + fs)))  # padded, so the filters' tails don't wrap around
+    y = np.fft.irfft(np.fft.rfft(x, n) * _k_weighting(n, fs), n)[:len(x)]
+    blk, step = int(0.4 * fs), int(0.1 * fs)
+    if len(y) < blk:
+        z = np.array([np.mean(y ** 2)])
+    else:
+        cs = np.concatenate([[0.0], np.cumsum(y ** 2)])
+        starts = np.arange(0, len(y) - blk + 1, step)
+        z = (cs[starts + blk] - cs[starts]) / blk
+    lk = -0.691 + 10 * np.log10(np.maximum(z, 1e-12))
+    z, lk = z[lk > -70], lk[lk > -70]  # absolute gate
+    if not len(z):
+        return float("-inf")
+    z = z[lk > -0.691 + 10 * np.log10(np.mean(z)) - 10]  # relative gate
+    return float(-0.691 + 10 * np.log10(np.mean(z)))
+
+
+def _window_min(v, w: int):
+    """out[i] = min(v[i:i+w]) in linear time (van Herk / Gil-Werman)."""
+    import numpy as np
+    n = len(v)
+    blocks = np.concatenate([v, np.full((-n) % w, np.inf)]).reshape(-1, w)
+    pre = np.minimum.accumulate(blocks, axis=1).ravel()
+    suf = np.minimum.accumulate(blocks[:, ::-1], axis=1)[:, ::-1].ravel()
+    i = np.arange(n - w + 1)
+    return np.minimum(suf[i], pre[i + w - 1])
+
+
+def _mean(v, w: int):
+    import numpy as np
+    cs = np.concatenate([[0.0], np.cumsum(v)])
+    return (cs[w:] - cs[:-w]) / w
+
+
+def limit(x, fs: int, ceiling: float):
+    """Look-ahead peak limiter for x (samples x channels): no sample above ceiling, and the gain moves smoothly
+    (about 3 ms down, 40 ms back up) instead of clipping. Each stage keeps the gain at or below what every sample
+    needs: a minimum over the window, then an average over windows that all contain that sample."""
+    import numpy as np
+    need = np.minimum(1.0, ceiling / np.maximum(np.abs(x).max(axis=1), 1e-9))
+    la, rel = max(1, int(0.003 * fs)), max(1, int(0.040 * fs))
+    g = _window_min(np.concatenate([need, np.ones(la - 1)]), la)  # min of the next la samples
+    g = _mean(np.concatenate([np.full(la - 1, g[0]), g]), la)  # mean of the last la of those
+    g = _window_min(np.concatenate([np.full(rel - 1, g[0]), g]), rel)  # min of the last rel
+    g = _mean(np.concatenate([g, np.full(rel - 1, g[-1])]), rel)  # mean of the next rel of those
+    return np.clip(x * g[:, None], -ceiling, ceiling)
+
+
+def _ceiling_sample() -> int:
+    return round(10 ** (VOICE_CEILING_DB / 20) * 32767)
+
+
+def boost_voice(data: bytes, target: float = VOICE_TARGET_LUFS) -> tuple[bytes, float, float] | None:
+    """A 16-bit PCM wav raised to target LUFS behind the limiter: (new wav, LUFS before, after). None when it is
+    not 16-bit PCM, silent, already within 0.5 LU of target, or already raised: a raised line peaks exactly at
+    the limiter's ceiling (Piper's peak at full scale), so a line is never raised twice."""
+    import io
+    import wave
+    import numpy as np
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            ch, sw, fs, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+            if sw != 2 or n == 0:
+                return None
+            pcm = np.frombuffer(w.readframes(n), dtype="<i2")
+    except (wave.Error, EOFError, ValueError):
+        return None
+    if len(pcm) == 0 or len(pcm) % ch or int(np.abs(pcm.astype(np.int32)).max()) == _ceiling_sample():
+        return None
+    x = pcm.astype(np.float64).reshape(-1, ch) / 32768.0
+    before = loudness(x.mean(axis=1), fs)
+    if not np.isfinite(before) or before >= target - 0.5:
+        return None
+    ceiling = 10 ** (VOICE_CEILING_DB / 20)
+    gain_db = min(target - before, VOICE_MAX_GAIN_DB)
+    for _ in range(4):  # the limiter takes some loudness back: add it again until within 0.2 LU, or the cap
+        y = limit(x * 10 ** (gain_db / 20), fs, ceiling)
+        after = loudness(y.mean(axis=1), fs)
+        if abs(target - after) < 0.2 or gain_db >= VOICE_MAX_GAIN_DB:
+            break
+        gain_db = min(gain_db + target - after, VOICE_MAX_GAIN_DB)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(2)
+        w.setframerate(fs)
+        w.writeframes(np.round(y * 32767).astype("<i2").tobytes())  # y within +-ceiling: peaks at _ceiling_sample
+    return out.getvalue(), before, after
+
+
+def cmd_boost(a) -> int:
+    import numpy as np
+    data = Path(a.input).read_bytes()
+    r = boost_voice(data, a.target)
+    if r is None:
+        print(f"{a.input}: not changed (not 16-bit PCM, silent, or already at {a.target:g} LUFS or louder)")
+        return 0
+    new, before, after = r
+    peak = lambda b: 20 * np.log10(max(1, np.abs(np.frombuffer(b[44:], dtype="<i2").astype(int)).max()) / 32768)
+    print(f"{a.input}: {before:.1f} LUFS, peak {peak(data):.1f} dBFS -> {after:.1f} LUFS, peak {peak(new):.1f} dBFS")
+    if a.output:
+        Path(a.output).write_bytes(new)
     return 0
 
 
@@ -774,6 +965,11 @@ def cmd_check(a) -> int:
         bad(f"Ollama not reachable at {OLLAMA}")
     if read_str_password() is None:
         bad(f"no Skyrim Together password in {STR_INI} (the mirror uses it as its shared secret)")
+    try:
+        import numpy  # noqa: F401
+        print(f"  ok      voice loudness step ready (lines raised to {VOICE_TARGET_LUFS:g} LUFS by the relay)")
+    except ImportError:
+        print("  note    numpy missing: the relay can't raise Mantella's quiet lines (pip install numpy)")
     modlist = MO2 / "profiles" / "Coop" / "modlist.txt"
     if modlist.exists():
         enabled = {l[1:].strip() for l in modlist.read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith("+")}
@@ -801,7 +997,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-warm", action="store_true", help="don't keep the Ollama model loaded")
     s.add_argument("--watch", action="append", help="folder to watch instead of the MO2 voice folders (testing)")
     s.add_argument("--bind", default="0.0.0.0", help="address to listen on (127.0.0.1 for a local test)")
+    s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
+                   help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
     s.set_defaults(fn=cmd_host)
+    s = sub.add_parser("boost", help="measure one voice line's loudness and write a louder copy (testing)")
+    s.add_argument("input")
+    s.add_argument("output", nargs="?")
+    s.add_argument("--target", type=float, default=VOICE_TARGET_LUFS)
+    s.set_defaults(fn=cmd_boost)
     s = sub.add_parser("join", help="friend: receive the host's Mantella voice lines")
     s.add_argument("host", nargs="?", help="host address (ZeroTier IP or public IP)")
     s.add_argument("--port", type=int, default=None)

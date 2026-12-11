@@ -24,9 +24,11 @@ same thing**, with subtitles and lip sync.
   names, used alternately) in `MO2\mods\Mantella\Sound\Voice\Mantella.esp\MantellaVoice00`.
 - Skyrim Together syncs NPC speech by sending only the **file path** and the
   subtitle text. The partner's game plays that path from its own disk.
-- `tools\mantella_mirror.py` copies each slot to the friend's PC 20 to 40 ms
-  after Mantella writes it, before the host's game even starts the line. The
-  friend's game then finds the real audio at that path.
+- `tools\mantella_mirror.py` makes each new line louder in place (see
+  Troubleshooting) and copies it to the friend's PC about 0.1 s after Mantella
+  writes it. The game starts a line 0.5 s or more after the file appears, so
+  the host's game plays the louder file, and the friend's game finds the same
+  audio at that path.
 
 ## Every session
 
@@ -112,10 +114,24 @@ Mantella's voice folder.
   seconds), or the firewall or port forward blocks 10579.
 - **Host: the NPC's lips move but there is no voice:** save, then load that
   save. Mantella's own Q&A says new voice files sometimes don't register on
-  the first launch. In a busy place the voice is also quiet: on 2026-12-10 in
-  the Resting Pilgrim it measured a fifth to a third as loud as the other
-  game sound. If it is hard to hear, turn Music and Effects down in Settings >
-  Audio.
+  the first launch.
+- **AI NPC voices are quiet next to the other game sound:** on 2026-12-10 in
+  the Resting Pilgrim, Mantella's lines reached the speakers at a fifth to a
+  third of the inn's other sound. The files are not the cause: Piper writes
+  them at about -18 LUFS, and vanilla voice files are about -20. The game
+  plays them as positional speech outside the dialogue menu. It probably also
+  plays them 12 dB quieter whenever other speech overlaps (the engine's
+  `fNonHighlightSpeechAtten`, default 12; not tested in game yet). Since
+  2026-12-10 the host relay makes every new line louder before the game plays
+  it: -12 LUFS behind a limiter, about +5 LU. Piper's lines already peak at
+  full scale, so the limiter decides how far this can go. The friend gets the
+  same louder file. The relay window logs `louder ...` for each line.
+  `host --voice-target 0` turns it off, and
+  `python -I tools\mantella_mirror.py boost <in.wav> <out.wav>` shows what it
+  does to one file. A relay that was already running keeps the old code:
+  **Play** in the host launcher restarts a relay older than
+  `mantella_mirror.py`. If voices are still hard to hear, turn Music and
+  Effects down in Settings > Audio.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.
@@ -140,6 +156,13 @@ Mantella's voice folder.
   speakers matched Mantella's `.wav` files, and the host heard her. Mantella
   writes its voice files straight into `MO2\mods\Mantella` (config.ini's
   `skyrim_mod_folder`), not `overwrite`.
+- **Voice loudness step, tested without the game (2026-12-10):** 16 Mantella
+  lines went from a median of -18.1 to -13.2 LUFS (+3.1 to +6.5 LU on ffmpeg's
+  EBU R128 meter). The highest true peak was -0.4 dBTP, where Piper's own
+  files reach +0.3. The slowest line took 88 ms. A local host and join test
+  showed the friend gets the same louder file. A line the game already holds
+  open stays as written on the host, and the friend still gets the louder
+  copy. Not heard in game yet.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);

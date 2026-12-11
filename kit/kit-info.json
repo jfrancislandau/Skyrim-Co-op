@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261210-1914-81ded0e298a8",
+  "kit_id": "20261210-2032-81ded0e298a8",
   "host_fingerprint": "81ded0e298a8",
-  "built": "2026-12-10T19:14:06",
-  "notes": "Small update, no new mods, so you can still play together before updating. 1) The Mantella guide (MANTELLA.md) now explains that the mic is always on during a conversation (the NPC hears what the host says to you too), and what to do if an NPC's lips move with no voice. 2) The host's voice relay now warms up the AI, so the first NPC reply comes quickly. 3) Update puts the Mantella mod's own files back once: the last release had picked up a few of the host's voice lines by mistake.",
+  "built": "2026-12-10T20:32:54",
+  "notes": "Launcher: while you play it sits by the clock as an icon (green = fine, orange = AI voice relay not connected or a new update), and comes back when Skyrim closes. Update now opens the update window. Tidies Skyrim Together leftovers before and after playing.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
