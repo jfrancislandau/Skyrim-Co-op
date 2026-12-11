@@ -1,15 +1,11 @@
 {
-  "kit_id": "20261210-1856-81ded0e298a8",
+  "kit_id": "20261210-1914-81ded0e298a8",
   "host_fingerprint": "81ded0e298a8",
-  "built": "2026-12-10T18:56:37",
-  "notes": "Skyrim Together now rejoins the server by itself: about 15 seconds after a save loads, and again whenever the connection drops. Connect by hand once; after that it is automatic. The party also forms by itself, and party invites are accepted for you. Disconnect in the F2 menu pauses auto-join until you connect by hand again.",
+  "built": "2026-12-10T19:14:06",
+  "notes": "Small update, no new mods, so you can still play together before updating. 1) The Mantella guide (MANTELLA.md) now explains that the mic is always on during a conversation (the NPC hears what the host says to you too), and what to do if an NPC's lips move with no voice. 2) The host's voice relay now warms up the AI, so the first NPC reply comes quickly. 3) Update puts the Mantella mod's own files back once: the last release had picked up a few of the host's voice lines by mistake.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
-    "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini",
-    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_00001D8B_1.lip",
-    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_00001D8B_1.wav",
-    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_0018B644_1.lip",
-    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_0018B644_1.wav"
+    "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
   ],
   "bodyslide_sha1": "c94852c52349fc4f669c2f392a80e695623260f7",
   "root_files": [

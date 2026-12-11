@@ -3363,6 +3363,7 @@
           "file": "Mantella-98631-0-14-1777401380.zip"
         }
       ],
+      "runtime": ["Sound/Voice/Mantella.esp/MantellaVoice00/"],
       "post_install": "Both PCs install and enable it with UIExtensions and FonixData Lip Sync Fix (plugins and scripts must match). HOST ONLY runs the backend: MantellaLauncher.dll starts SKSE\\Plugins\\MantellaSoftware\\Mantella.exe with the game (it skips this if one is already running), and it reads Documents\\My Games\\Mantella\\config.ini. That file points at the local Ollama model mantella-qwen3.5-9b (reasoning_effort none, 8K context), Piper TTS and Moonshine STT. Fast Response Mode must stay OFF: it plays the first line from Mantella.exe instead of in-game, so Skyrim Together never sends that line to the partner. Before connecting, the host runs `python -I tools\\mantella_mirror.py host`, which pushes each generated voice line to the friend over TCP 10579. FRIEND: `python -I tools\\mantella_mirror.py join <host-ip>` hides Mantella.exe (renames it .mohidden, outside the fingerprint) and receives the voice files, so Skyrim Together's dialogue sync plays the real line. Only the leader starts Mantella conversations, and only with NPCs the leader's client owns. Test in the Solo profile first (crash reports with Fuz Ro D'oh). See MANTELLA.md."
     },
     {

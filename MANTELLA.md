@@ -60,6 +60,10 @@ host runs the backend. That file is outside the co-op fingerprint.
   dialogue. Speak into your mic. The NPC answers out loud for both of you.
 - The friend talks to the host over Discord, and the host relays. Mantella
   listens only to the host's microphone.
+- The mic is **always on** during a conversation (no push-to-talk, by choice).
+  The NPC hears everything the host says, chat with the friend included, and
+  answers it. That is why some replies seem off-topic. To talk privately, end
+  the conversation first.
 - It only syncs for NPCs **your client owns** (normally the case when the
   leader enters an area first, which is already a house rule). If the friend
   hears nothing for one NPC, leave the cell and come back with the leader first.
@@ -106,6 +110,15 @@ Mantella's voice folder.
 - **Friend sees the subtitle but hears silence or the previous line:** the
   friend's `join` window isn't connected (it retries on its own every few
   seconds), or the firewall or port forward blocks 10579.
+- **Host: the NPC's lips move but there is no voice:** save, then load that
+  save. Mantella's own Q&A says new voice files sometimes don't register on
+  the first launch. In a busy place the voice is also quiet: on 2026-12-10 in
+  the Resting Pilgrim it measured a fifth to a third as loud as the other
+  game sound. If it is hard to hear, turn Music and Effects down in Settings >
+  Audio.
+- **The first reply takes 15-30 s:** that is Ollama's first run after loading
+  the model. The relay now sends one throwaway reply right after it loads the
+  model (and again if Ollama dropped it), so start the relay before the game.
 - **No NPC reply at all:** look at the Mantella.exe window on the host, and
   run `python -I tools\mantella_mirror.py check`. Ollama must be running.
 - **The host's `host` window says "Mantella.exe is hidden":** the host must
@@ -122,10 +135,14 @@ Mantella's voice folder.
   11-line conversation with Lydia, two player inputs). Replies started in 0.7
   to 1.3 s. Every `.wav` and `.lip` arrived on the "friend" side byte for byte
   before the game would have played it.
+- **Tested in game on the host (2026-12-10):** "I want to speak with you" on
+  Matlara started a conversation. Every line played in game: a recording of the
+  speakers matched Mantella's `.wav` files, and the host heard her. Mantella
+  writes its voice files straight into `MO2\mods\Mantella` (config.ini's
+  `skyrim_mod_folder`), not `overwrite`.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);
   2. that the subtitle text Mantella injects reaches Skyrim Together's
      subtitle sync;
-  3. where Mantella's in-game writes land through MO2's virtual file system
-     (the mod folder or `overwrite`). The mirror watches both.
+  3. that the friend hears the lines the host hears.
