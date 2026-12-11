@@ -75,6 +75,37 @@ def cmd_compare(a):
     return 0 if fa["coop_fingerprint"] == fb["coop_fingerprint"] else 1
 
 
+def _only_patches_changed(old: str | None, want: str) -> list[dict] | None:
+    """The old stamp's patch steps when only a recipe's patches changed (same archives); otherwise None."""
+    if old is None:
+        return None
+    try:
+        o, w = json.loads(old), json.loads(want)
+    except ValueError:
+        return None
+    is_patch = lambda i: isinstance(i, list) and len(i) == 2 and i[0] == "patches"
+    if [i for i in o if not is_patch(i)] != [i for i in w if not is_patch(i)]:
+        return None
+    return next((i[1] for i in o if is_patch(i)), [])
+
+
+def _restore_patched_files(mod_dir: Path, archives: list[dict], patches: list[dict], dl: Path) -> None:
+    """Put back the archive's own copy of every file a patch (old or new) touches; remove files it added."""
+    touched = {p.get("to") or p.get("edit") for p in patches} - {None}
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+        stage = Path(tmp) / "mod"
+        stage.mkdir()
+        for x in archives:
+            if x.get("target") != "game_root":
+                bld.install_archive(dl / x["file"], stage, x, set(), SCRATCH, lambda *_a, **_k: None)
+        for rel in sorted(touched):
+            src, dst = stage / rel, mod_dir / rel
+            if src.is_file():
+                bld.replace_file(dst, src.read_bytes())
+            elif dst.is_file():
+                dst.unlink()
+
+
 def cmd_build(a):
     imap = core.load_json(install_map_path())
     inst = mo2.load_instance(MO2_DIR, a.profile)
@@ -82,7 +113,7 @@ def cmd_build(a):
     only = set(a.only.split(",")) if a.only else None
     SCRATCH.mkdir(exist_ok=True)
     entries = imap["mods"]
-    warnings, enabled = [], set()
+    warnings, enabled, failed = [], set(), []
     skipped_optional = 0
     active_plugins = set(core.BASE_MASTERS)
     for e in entries:
@@ -115,25 +146,45 @@ def cmd_build(a):
             warnings.append(f"{e['id']}: missing download(s) {missing}")
             continue
         stamp = mod_dir / ".skymod-stamp"
-        want = json.dumps([[x["file"], (dl / x["file"]).stat().st_size, x] for x in archives], sort_keys=True)
-        up_to_date = stamp.exists() and stamp.read_text(encoding="utf-8") == want
+        want_items = [[x["file"], (dl / x["file"]).stat().st_size, x] for x in archives]
+        patches = e.get("patches") or []
+        if patches:  # only recipes with patches get this item, so no other mod's stamp changes
+            want_items.append(["patches", bld.patch_signature(patches, PROJECT)])
+        want = json.dumps(want_items, sort_keys=True)
+        old = stamp.read_text(encoding="utf-8") if stamp.exists() else None
+        up_to_date = old == want
         if (only is None or e["id"] in only) and (a.force or not up_to_date):
-            print(f"  installing {name}")
-            if mod_dir.exists():
-                shutil.rmtree(mod_dir)
-            mod_dir.mkdir(parents=True)
-            for x in archives:
-                if x.get("target") == "game_root":
-                    placed = bld.install_to_root(dl / x["file"], inst.game_path, x, SCRATCH, print)
-                    root_log = PROJECT / "modlist" / "root_files.json"
-                    rl = json.loads(root_log.read_text(encoding="utf-8")) if root_log.exists() else {}
-                    rl[e["id"]] = sorted(set(rl.get(e["id"], []) + placed))
-                    root_log.write_text(json.dumps(rl, indent=1), encoding="utf-8")
-                    continue
-                warnings += [f"{e['id']}: {w}" for w in bld.install_archive(
-                    dl / x["file"], mod_dir, x, active_plugins, SCRATCH, print)]
+            old_patches = _only_patches_changed(old, want)
+            if old_patches is not None and not a.force:
+                # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
+                # would fail halfway while anything runs from it (STR leaves TPProcess.exe helpers behind).
+                print(f"  re-patching {name} (archives unchanged)")
+                _restore_patched_files(mod_dir, archives, old_patches + patches, dl)
+            else:
+                print(f"  installing {name}")
+                if mod_dir.exists():
+                    shutil.rmtree(mod_dir)
+                mod_dir.mkdir(parents=True)
+                for x in archives:
+                    if x.get("target") == "game_root":
+                        placed = bld.install_to_root(dl / x["file"], inst.game_path, x, SCRATCH, print)
+                        root_log = PROJECT / "modlist" / "root_files.json"
+                        rl = json.loads(root_log.read_text(encoding="utf-8")) if root_log.exists() else {}
+                        rl[e["id"]] = sorted(set(rl.get(e["id"], []) + placed))
+                        root_log.write_text(json.dumps(rl, indent=1), encoding="utf-8")
+                        continue
+                    warnings += [f"{e['id']}: {w}" for w in bld.install_archive(
+                        dl / x["file"], mod_dir, x, active_plugins, SCRATCH, print)]
+            patched = True
+            if patches:
+                try:
+                    bld.apply_patches(mod_dir, patches, PROJECT, print)
+                except (OSError, RuntimeError, UnicodeDecodeError) as exc:
+                    failed.append(f"{e['id']}: patch failed, so it is installed unpatched and is retried next build: {exc}")
+                    patched = False
             bld.write_meta(mod_dir, e, [x["file"] for x in archives])
-            stamp.write_text(want, encoding="utf-8")
+            if patched:  # no stamp: the next build reinstalls and patches again
+                stamp.write_text(want, encoding="utf-8")
         if not any(p.name not in ("meta.ini", ".skymod-stamp") for p in mod_dir.iterdir()):
             continue  # root-only entry (e.g. a preloader): nothing to enable in MO2
         if not want_enabled:
@@ -154,7 +205,9 @@ def cmd_build(a):
     if skipped_optional:
         print(f"skipped {skipped_optional} optional (disabled) mod(s) that are not downloaded - that is fine")
     print(f"enabled mods: {len(enabled)}")
-    return 0
+    for f in failed:
+        print(f"  [ERROR] {f}")
+    return 1 if failed else 0
 
 
 def cmd_bodyslide(a):

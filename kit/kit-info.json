@@ -1,11 +1,15 @@
 {
-  "kit_id": "20261210-1609-b9928c4e6c95",
-  "host_fingerprint": "b9928c4e6c95",
-  "built": "2026-12-10T16:09:50",
-  "notes": "Added Project ja-Kha'jay (player 2's suggestion): new faces, hair and eyes for Khajiit NPCs. The Skyrim Together face bug that blocked it earlier is fixed in the version we use. It's a 1.2 GB download from Nexus (plus a small hotfix): your updater lists both. Both players must update before joining, because it adds two plugins.",
+  "kit_id": "20261210-1856-81ded0e298a8",
+  "host_fingerprint": "81ded0e298a8",
+  "built": "2026-12-10T18:56:37",
+  "notes": "Skyrim Together now rejoins the server by itself: about 15 seconds after a save loads, and again whenever the connection drops. Connect by hand once; after that it is automatic. The party also forms by itself, and party invites are accepted for you. Disconnect in the F2 menu pauses auto-join until you connect by hand again.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
-    "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
+    "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini",
+    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_00001D8B_1.lip",
+    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_00001D8B_1.wav",
+    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_0018B644_1.lip",
+    "Mantella/Sound/Voice/Mantella.esp/MantellaVoice00/MantellaDi_MantellaDialogu_0018B644_1.wav"
   ],
   "bodyslide_sha1": "c94852c52349fc4f669c2f392a80e695623260f7",
   "root_files": [
@@ -15,6 +19,7 @@
   ],
   "stock_game_files": {
     "bink2w64.dll": 391360,
+    "ControlMap_Custom.txt": 329,
     "d3dx9_42.dll": 88576,
     "Data/_ResourcePack.bsa": 916509890,
     "Data/_ResourcePack.esl": 78483,

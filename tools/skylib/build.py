@@ -137,6 +137,78 @@ def install_to_root(archive: Path, game_root: Path, recipe: dict, work_root: Pat
     return names
 
 
+# Recipe "patches": small edits applied right after a mod's archives are installed, on both PCs.
+#   {"copy": "<project-relative file>", "to": "<mod-relative path>"}  adds or replaces a file
+#   {"edit": "<mod-relative file>", "find": "<text>", "replace": "<text>"}  the text must occur exactly once
+# The install stamp records every step and the content of every copied file, so changing a patch
+# reinstalls the mod (and re-patches it) on the next build. A step that no longer fits (a mod update
+# moved the text) stops the build: fix the recipe, never skip it.
+
+def _sha1_file(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def patch_signature(patches: list[dict], project: Path) -> list[dict]:
+    sig = []
+    for p in patches:
+        q = dict(p)
+        if "copy" in p:
+            src = project / p["copy"]
+            if not src.is_file():
+                raise RuntimeError(f"patch file {p['copy']} is missing")
+            q["sha1"] = _sha1_file(src)
+        sig.append(q)
+    return sig
+
+
+def replace_file(dst: Path, data: bytes) -> None:
+    # write a new file instead of rewriting in place: mod files can be hard-linked elsewhere (server copies)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".skymod-tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, dst)
+
+
+def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> None:
+    for p in patches:
+        if "copy" in p:
+            dst = mod_dir / p["to"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            replace_file(dst, (project / p["copy"]).read_bytes())
+            log(f"      patch: added {p['to']}")
+        elif "edit" in p:
+            f = mod_dir / p["edit"]
+            if not f.is_file():
+                raise RuntimeError(f"patch target {p['edit']} is missing")
+            text = f.read_bytes().decode("utf-8")
+            n = text.count(p["find"])
+            if n != 1:
+                raise RuntimeError(f"{p['edit']}: the text to patch occurs {n} times, not once: {p['find']!r}")
+            replace_file(f, text.replace(p["find"], p["replace"]).encode("utf-8"))
+            log(f"      patch: edited {p['edit']}")
+        else:
+            raise RuntimeError(f"unknown patch step {p}")
+
+
+def check_patches(mod_dir: Path, patches: list[dict], project: Path) -> list[str]:
+    """Problems with an installed mod's patches (empty when every step is in place)."""
+    problems = []
+    for p in patches:
+        if "copy" in p:
+            dst, src = mod_dir / p["to"], project / p["copy"]
+            if not dst.is_file() or not src.is_file() or _sha1_file(dst) != _sha1_file(src):
+                problems.append(f"{p['to']} is missing or differs from {p['copy']}")
+        elif "edit" in p:
+            f = mod_dir / p["edit"]
+            if not f.is_file() or p["replace"] not in f.read_bytes().decode("utf-8", "replace"):
+                problems.append(f"{p['edit']} lacks its patched text")
+    return problems
+
+
 def write_meta(mod_dir: Path, entry: dict, archive_names: list[str]) -> None:
     cfg = configparser.RawConfigParser()
     cfg.optionxform = str

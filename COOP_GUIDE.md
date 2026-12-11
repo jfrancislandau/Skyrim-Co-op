@@ -23,12 +23,26 @@ effect. [CHANGE_PROCESS.md](CHANGE_PROCESS.md) explains how that is enforced.
 1. **Start Steam** and leave it running. Do **not** press Play in Steam, and never use *Verify integrity of game files*.
 2. **Start the server.** Easiest: the **Skyrim Co-op Host** shortcut on your desktop (pin it to the taskbar; `pwsh -File tools\make-host-shortcut.ps1` remakes it). Its **Play** button starts whatever isn't running yet (the server, the Mantella voice relay that sends AI NPC voice lines to your friend, the router port forwards, Ollama), then does step 3 for you. A server that is already running is left alone; if your mods changed since it started, Play asks before restarting it. **Start server** does the same without the game. While Skyrim runs, the launcher window turns into a status icon by the clock: its dot is green when the server and the AI voices are fine, orange when something needs a look and red when the server is down. Hover over it for details, click it to open the window, or right-click it for a menu. It warns you if the server stops mid-game and when your friend's voice relay connects or drops. Closing the window during a game sends it back to the icon (right-click, **Exit launcher**, quits); when Skyrim closes, the window comes back. If the icon sits behind the **^** arrow, drag it onto the taskbar once. By hand instead: `pwsh -File tools\start-server.ps1` restarts a running server so its mod check uses the current load order (`-IfNotRunning` keeps it). Either way the server and the relay open in their own console windows: leave both open. The first time, Windows Firewall asks about each one: allow it on **Private networks**.
 3. **Open Mod Organizer**: `MO2\ModOrganizer.exe`. Profile **Coop**. In the executable dropdown at the top right choose **Skyrim Together Reborn** and press **Run**. (The host shortcut's Play does this.)
-4. In game, press **F2** (or Right Ctrl), choose **Connect**, enter `127.0.0.1:10578` and the password.
-5. **Party**: F2 > Player Manager > Launch Party (your friend joins automatically).
+4. **Load your save.** About 15 seconds later the game joins the server by itself; the chat says `[Auto-join] Joining ...`. The first time on a PC (or while auto-join is paused, see below), join by hand instead: press **F2** (or Right Ctrl), choose **Connect**, enter `127.0.0.1:10578` and the password.
+5. **Party**: forms by itself. As soon as your friend is online, your game starts the party (so you lead it) and the server puts your friend in. By hand: F2 > Player Manager > Launch Party.
 
 To stop playing: **Esc > System > Quit**, then **Main Menu** or **Desktop**. Quit is the 8th entry, after Help. (Installed Content is moved below it by the generated **SkyUI System Menu Order** mod; without it, Quit is the 9th entry, just off the bottom of the list until you scroll.) Going to the Main Menu to load another save counts as loading a save: disconnect first (F2).
 
 Your friend does steps 1, 3 and 4, but connects to **your** address (see Networking). Before step 3 they also run `python -I tools\mantella_mirror.py join <your-address>` and leave that window open, so they hear Mantella's AI voices. See [MANTELLA.md](MANTELLA.md).
+
+### Auto-join and auto-party
+
+A small script in the Skyrim Together menu (both PCs) does the connecting and the party for you:
+- **After a save loads**, it joins the last server you joined by hand on that PC, with the same password.
+- **When the connection drops** (the server restarts, a network blip), it reconnects by itself: after 3 seconds, then every 30 seconds until it works. The chat says so once; failed tries stay quiet.
+- **Party**: the host's game, the one connected to `127.0.0.1`, starts the party as soon as someone else is online. The server's auto-party setting (`bAutoPartyJoin`) then pulls everyone in, including anyone who reconnects later. Only the host starts parties, because quests sync from the **party leader** and the leader should stay the same. If the leader drops out, the server makes the other player leader for the moment. When the leader comes back, the other player's game hands leadership back. Party invites are accepted by themselves.
+
+What pauses it:
+- **Disconnect** (F2): auto-join stays off, even after you restart the game, until you next **Connect** by hand. The house rules below already say to disconnect before loading a save, changing your appearance or starting a new game, and this keeps auto-join out of the way for those.
+- **Leave Party**: no auto-party for you until you launch or accept a party by hand.
+- A **wrong password**, a **mod mismatch** (one of you needs to update) or a **version mismatch**: it stops trying and says why in the chat. Connect by hand once it's fixed.
+
+Quitting with **Esc > Quit** while connected, or a crash, leaves auto-join on, so the next session joins by itself. It keeps the server address and password in Skyrim Together's own browser storage on each PC, like the menu's **Save password** box. The script is `modlist\patches\str-autojoin\coop-autojoin.js`; `skymod build` puts it into the Skyrim Together mod on both PCs.
 
 ### Networking
 
@@ -39,15 +53,15 @@ Fallback if the router can't forward (for example a carrier-grade NAT): **ZeroTi
 ## Starting a new game
 
 1. Make your character offline first: RaceMenu, CBBE/HIMBO bodies, KS Hairdos, Eyes of Beauty, Brows. **Body sliders** sync to your partner through MorphSync Together. **Face sculpting, tattoos/overlays and custom RGB hair colors do not sync**, so your partner sees the vanilla-style face. Keep height at default.
-2. The start is **Alternate Perspective** (no Helgen cart). Both players start the same way and **finish the start before connecting**.
-3. Connect, form the party, and keep the **same party leader for the whole playthrough**.
+2. The start is **Alternate Perspective** (no Helgen cart). Both players start the same way and **finish the start before connecting**. Disconnect (F2) in your current game before you start the new one, so auto-join stays paused during the start.
+3. Connect by hand, which turns auto-join back on. The host's game forms the party. Keep the **same party leader (the host) for the whole playthrough**.
 
 ## House rules (these prevent desync and crashes)
 
 - The **leader** talks to quest NPCs, picks up quest items, and enters quest areas first.
 - **Never double-mount** a horse (two players on one horse permanently breaks the second rider). Each player rides their own.
-- **No sleeping/waiting**: STR controls time. Save often, and **disconnect before loading a save**.
-- **Followers and pets**: only the leader owns them, one or two at most, and tell them to wait before you connect.
+- **No sleeping/waiting**: STR controls time. Save often, and **disconnect before loading a save** (then connect by hand after the load).
+- **Followers and pets**: only the leader owns them, one or two at most, and tell them to wait before you connect. Auto-join connects about 15 seconds after a save loads, so if followers are with you, disconnect before you quit, and auto-join waits for you next time.
 - **Magic**: don't cast Apocalypse's *Prepare for Adventure* or *Ocato's Recital*. Don't stack summon perks or use Ordinator's *Simulacrum*. Heal your partner with *Grand Healing* (other vanilla heals don't affect players).
 - **Appearance changes**: disconnect, use `showracemenu`, save, reconnect.
 - **Survival Mode** (the free Creation Club item) stays **off**.
@@ -99,4 +113,6 @@ may also differ. Everything else must match.
 - **Your character stops responding to keyboard and mouse (the game keeps running, the camera may start circling you):** the Skyrim Together overlay is holding your input while it's hidden. Press **F2** twice (open and close the Skyrim Together menu), and control comes back. If it doesn't: **Esc**, click inside the game window, then the console command `EnablePlayerControls`. What sets it off isn't logged; Alt-Tab, or clicking another window while the menu or chat is open, is the likely cause. Seen on 2026-12-10, a few minutes after connecting, during a fight.
 - **"Failed to load Skyrim Address Library" from Skyrim Together:** `SkyrimTogether.exe` was started outside Mod Organizer, so it can't see the Address Library mod. Close it and start the game with **Play** in the Skyrim Co-op launcher.
 - **The server says it started but your friend can't connect:** run `pwsh -File tools\upnp.ps1 -Check` (see Networking).
+- **The chat keeps saying `[Auto-join] Can't reach ...`:** either the server isn't running, or it's trying an old address (it uses the last server you joined by hand on that PC). Press F2: **Disconnect** stops the tries, and **Connect** to the right address makes that the one it remembers.
+- **The party leader changed:** the leader dropped out for a moment. Their game rejoins on its own, and leadership goes back to them when it does. If the host shows as a plain member anyway: F2 > Player Manager, and the current leader picks **Make leader** on the host.
 - **Before adding or removing any mod:** follow [CHANGE_PROCESS.md](CHANGE_PROCESS.md).

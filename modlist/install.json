@@ -48,7 +48,19 @@
             "scripts/source/*"
           ]
         }
-      ]
+      ],
+      "patches": [
+        {
+          "copy": "modlist/patches/str-autojoin/coop-autojoin.js",
+          "to": "SkyrimTogetherReborn/UI/coop-autojoin.js"
+        },
+        {
+          "edit": "SkyrimTogetherReborn/UI/index.html",
+          "find": "<script src=\"runtime.js\" type=\"module\"></script>",
+          "replace": "<script src=\"coop-autojoin.js\"></script><script src=\"runtime.js\" type=\"module\"></script>"
+        }
+      ],
+      "post_install": "patches: the co-op auto-join script (rejoin the last server after a load or a drop, keep everyone in one party). After an STR update, check the index.html edit still applies and test that a dropped client rejoins by itself."
     },
     {
       "id": "address-library",

@@ -166,7 +166,11 @@ Tell the person:
   updates.
 - Read `COOP_GUIDE.md` (how to connect, house rules, what doesn't sync).
 - They need the server address and password from the host. Networking is
-  ZeroTier or a port forward, and the host decides which.
+  ZeroTier or a port forward, and the host decides which. They join by hand
+  (F2 > Connect) once; after that the game rejoins that server by itself
+  after each save load and after a dropped connection, and the host's game
+  puts them in the party ("Auto-join and auto-party" in `COOP_GUIDE.md`).
+  Clicking Disconnect pauses it until they connect by hand again.
 - AI NPC voices (Mantella, see `MANTELLA.md`): before connecting, they click
   **AI voice relay** in the launcher. The first time, it asks for the host's
   address, and the relay window asks for the server password. They type it

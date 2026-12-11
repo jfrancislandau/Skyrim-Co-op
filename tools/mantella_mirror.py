@@ -391,6 +391,34 @@ def mantella_model() -> str | None:
     return llm.get("model") or None
 
 
+# The first real reply after Ollama loads a model is slow: 15 s for a 55-token prompt and 32 s for Mantella's first
+# 443-token prompt in the logs, against 0.1-0.5 s afterwards, so the NPC stood silent through the first exchange.
+# Only loading the model ("keep_alive" alone) does not pay that cost, so one throwaway reply on a prompt about the
+# size of Mantella's first one does, before the game starts.
+WARMUP_PROMPT = (
+    "You are an innkeeper in a cold northern hamlet. A traveler walks in out of the snow, stamps the frost off "
+    "their boots and asks for a room, a hot meal and any news from the roads. " * 12
+    + "\nReply in one short sentence."
+)
+
+
+def model_loaded(model: str) -> bool:
+    want = model if ":" in model else model + ":latest"
+    try:
+        return any(m.get("name") in (model, want) for m in ollama_request("/api/ps", timeout=10).get("models", []))
+    except (OSError, ValueError):
+        return False
+
+
+def warm_up(model: str) -> None:
+    t0 = time.time()
+    ollama_request("/api/generate", {
+        "model": model, "prompt": WARMUP_PROMPT, "stream": False, "keep_alive": "10m",
+        "options": {"num_predict": 8},
+    }, timeout=180)
+    log(f"first reply done ({time.time() - t0:.1f} s), so the first NPC answer in game is quick")
+
+
 def keep_warm(stop: threading.Event) -> None:
     model = mantella_model()
     if not model:
@@ -399,11 +427,16 @@ def keep_warm(stop: threading.Event) -> None:
     first = True
     while not stop.is_set():
         try:
+            was_loaded = model_loaded(model)
             t0 = time.time()
             ollama_request("/api/generate", {"model": model, "keep_alive": "10m"})
             if first:
                 log(f"Ollama model {model} loaded on the GPU ({time.time() - t0:.1f} s); kept warm while this runs")
-                first = False
+            elif not was_loaded:
+                log(f"Ollama had dropped {model}; loaded it again ({time.time() - t0:.1f} s)")
+            if first or not was_loaded:
+                warm_up(model)
+            first = False
         except (OSError, ValueError) as e:
             log(f"Ollama keep-warm failed: {e} (is Ollama running?)")
         stop.wait(240)

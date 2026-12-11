@@ -307,6 +307,12 @@ def check_instance(inst: mo2.Instance, manifest: dict, install_map: dict | None 
         per_player = {e["id"] for e in install_map.get("mods", []) if e.get("local") and e.get("id")}  # e.g. distant LOD: optional on each PC
         for mid in sorted(want - enabled_ids - per_player):
             r.warn(f"manifest mod '{mid}' (tier <= {max_tier}) is not installed/enabled")
+        # recipe patches (e.g. the co-op auto-join script in Skyrim Together's menu) must be in place
+        from .build import check_patches
+        for e in install_map.get("mods", []):
+            if e.get("patches") and e.get("mo2_name") in enabled_names:
+                for prob in check_patches(inst.mods_dir / e["mo2_name"], e["patches"], inst.root.parent):
+                    r.err(f"{e['id']}: patch not applied ({prob}): run skymod build")
     return r
 
 

@@ -1,5 +1,5 @@
 {
-  "coop_fingerprint": "b9928c4e6c95",
+  "coop_fingerprint": "81ded0e298a8",
   "target": "1.6.1170.0",
   "parts": {
     "game_exe": "1c9636207b4613254b03d76c410540e10b539dc9",
@@ -366,8 +366,8 @@
       "sha1": "420b29bab5e66b654c9af7426278bb199cd51ac6"
     },
     "multiplayer_client": {
-      "count": 298,
-      "sha1": "8044d70051eaaa08ff6075418c4b3dfccedde0a0"
+      "count": 299,
+      "sha1": "9eb963951587326310a6bd4b759f95c4a3271e03"
     },
     "str_behavior_vars": {
       "count": 189,
