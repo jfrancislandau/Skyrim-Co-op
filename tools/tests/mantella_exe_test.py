@@ -307,6 +307,7 @@ class Copy:
         self.until_your_turn()
         # nobody says anything: the game is asked to ask again, so that one which isn't there any more is noticed
         r["silence"] = self.later("player_input", mantella_player_input="", **CONTEXT)(9)
+        r["silence: lines after it"] = self.until_your_turn() if r["silence"] else None
 
     def typed(self, r: dict, _):
         def turn(n: int):
@@ -410,7 +411,7 @@ def main() -> int:
                 and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False")
                 and not r["game closed: mic open"] and r["game closed: ended"] == 1 and r["next game starts at once"]
                 and r["other save: starts at once"] and r["other save: reply to the old request"] == "mantella_init_completed"
-                and r["other save: hears you"] == "mantella_npc_talk" and r["silence"] == "mantella_npc_talk")
+                and r["other save: hears you"] == "mantella_npc_talk" and r["silence"] == "mantella_npc_talk" and r["silence: lines after it"] == 0)
     print("fixed copy:", "PASSED" if good else "FAILED")
     return 0 if good else 1
 
