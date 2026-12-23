@@ -1,7 +1,8 @@
 <#
 Skyrim Co-op setup window: installs or updates the co-op kit and shows it as a checklist instead of a console.
 tools\update.ps1 still does all the work: this window runs it hidden with -EventFile/-AnswerFile, draws what it
-reports, and sends back the person's answers (install prompts, the Steam step, the Nexus download pages).
+reports, and sends back the person's answers (install prompts, the Steam step, the Nexus download pages). A new PC
+sees one page first: how this PC looks and what is coming.
 
   friend-setup-window.ps1 -Mode Install -StagedRelease <dir>   first install: SkyrimCoop-Setup.cmd already
                                                                downloaded the release and checked its signature
@@ -9,12 +10,13 @@ reports, and sends back the person's answers (install prompts, the Steam step, t
   -From <zip|folder|url>, -DownloadsDir <folder>, -Force       passed on to update.ps1
 
 One window per kit folder: starting it again brings the open one to the front (and starts nothing).
-Exit code: update.ps1's (0 = identical to the host, 1 = failed, 2 = waiting for the person or stopped).
+Exit code: update.ps1's (0 = identical to the makers' release, 1 = failed, 2 = waiting for the person or stopped).
 Run files: .work\setup-window\ (events-*.jsonl, answers-*.jsonl); update.ps1's log: .work\update-logs\.
 
 Testing: -ShotDir <dir> (or env SKYCOOP_SHOT_DIR) saves a picture of the window (NN-<view>.png) and state.json
 each time its view changes. Env SKYCOOP_NO_BROWSER=1 opens no web or Steam pages (here and in update.ps1), and
 SKYCOOP_DOWNLOADS_DIR is update.ps1's -DownloadsDir: friend.py adopt MOVES files out of the real Downloads.
+SKYCOOP_PICK_FOLDER is the folder that "I already have the files" takes, without its dialog.
 Keep this file Windows PowerShell 5.1 compatible and ASCII-only, like update.ps1.
 #>
 param(
@@ -73,6 +75,7 @@ $ui = @{
     proc = $null; legacy = $false; events = $null; answers = $null; evPos = 0; staged = $StagedRelease
     askId = $null; view = $null; finished = $null; exitCode = $null; current = $null; lastLine = ''
     logBuf = (New-Object System.Text.StringBuilder); logOpen = $false; busy = $false; shotN = 0; dl = @{}; release = $null
+    loading = 0; copying = $false; shotTag = $null; folder = ''
 }
 
 # ------------------------------------------------------------------ layout helpers
@@ -134,10 +137,10 @@ function New-Card {
     return $p
 }
 
-function Format-Size([double]$Bytes) {
-    if ($Bytes -ge 1GB) { return '{0:N2} GB' -f ($Bytes / 1GB) }
-    if ($Bytes -ge 1MB) { return '{0:N1} MB' -f ($Bytes / 1MB) }
-    return '{0:N0} KB' -f [Math]::Max([double]1, $Bytes / 1KB)
+function Format-Size([double]$Bytes) {   # as in update.ps1
+    if ($Bytes -ge 1e9) { return '{0:N2} GB' -f ($Bytes / 1e9) }
+    if ($Bytes -ge 1e6) { return '{0:N1} MB' -f ($Bytes / 1e6) }
+    return '{0:N0} KB' -f [Math]::Max([double]1, $Bytes / 1e3)
 }
 
 function Format-Release([string]$Id) {
@@ -176,15 +179,15 @@ $sub = Add-Label $form 22 50 760 22 "Folder: $Root" $small $dim
 
 # The checklist
 $Stages = @(
-    @{ id = 'release';   name = "Host's latest release";     work = "Getting the host's latest release and checking the host's signature on it." },
+    @{ id = 'release';   name = 'The latest release';        work = "Getting the latest release and checking the makers' signature on it." },
     @{ id = 'prereqs';   name = 'Python, 7-Zip, Visual C++'; work = 'Checking the programs this setup needs (Python, 7-Zip, Visual C++) and the free disk space.' },
     @{ id = 'depots';    name = 'Steam game files';          work = 'Checking the 1.6.1170 game files from Steam.' },
     @{ id = 'mo2';       name = 'Mod Organizer';             work = 'Installing Mod Organizer 2.5.2, the program that runs the mods.' },
     @{ id = 'stock';     name = 'Stock Game';                work = 'Copying the game into a private folder (about 16 GB). Your Steam copy is not changed.' },
     @{ id = 'downloads'; name = 'Mod downloads';             work = 'Getting the mod files.' },
-    @{ id = 'install';   name = 'Install the mods';          work = 'Installing every mod exactly as the host has it. This takes a while: leave it running.' },
-    @{ id = 'bodyslide'; name = 'BodySlide';                 work = "Building the body meshes with the host's presets (a minute or two)." },
-    @{ id = 'verify';    name = 'Check against the host';    work = 'Checking that this PC matches the host, file by file.' },
+    @{ id = 'install';   name = 'Install the mods';          work = 'Installing every mod exactly as the makers have it. This takes a while: leave it running.' },
+    @{ id = 'bodyslide'; name = 'BodySlide';                 work = "Building the body meshes with the makers' presets (a minute or two)." },
+    @{ id = 'verify';    name = 'Check against the release'; work = "Checking that this PC matches the makers' release, file by file." },
     @{ id = 'shortcut';  name = 'Desktop shortcut';          work = 'Making the Skyrim Co-op shortcut on the desktop.' }
 )
 $listPanel = New-Object System.Windows.Forms.Panel
@@ -259,6 +262,23 @@ $cDetail = Add-Label $cards.confirm 20 114 468 44 '' $small $dim
 $cYes = Add-Button $cards.confirm 20 176 160 40 'Yes, install it'
 $cNo = Add-Button $cards.confirm 196 176 120 40 'Not now'
 
+# --- the first page on a new PC: how it looks, and what is coming. It takes the place of the steps too
+$cards.pc = New-Card
+$cards.pc.Location = Pt 20 84
+$cards.pc.Size = Sz 760 400
+[void](Add-Label $cards.pc 20 12 440 30 'Before we start: this PC' $headFont)
+$kList = New-Object System.Windows.Forms.Panel
+$kList.Location = Pt 20 46
+$kList.Size = Sz 440 290
+$kList.AutoScroll = $true
+$cards.pc.Controls.Add($kList)
+[void](Add-Label $cards.pc 484 12 256 30 'What is coming' $headFont)
+$kComing = Add-Label $cards.pc 484 48 256 288 '' $small
+$kStart = Add-Button $cards.pc 20 346 150 40 'Start'
+$kCheck = Add-Button $cards.pc 182 346 130 40 'Check again'
+$kStop = Add-Button $cards.pc 324 346 130 40 'Stop for now'
+$kHint = Add-Label $cards.pc 484 346 256 40 '' $small $orange
+
 # --- something only the person can do (Steam missing, Skyrim not installed, disk space)
 $cards.person = New-Card
 [void](Add-Label $cards.person 20 18 468 30 'Your turn' $headFont $orange)
@@ -287,13 +307,13 @@ $sStop = Add-Button $cards.steam 182 340 150 38 'Stop for now'
 
 # --- Nexus downloads
 $cards.downloads = New-Card
-[void](Add-Label $cards.downloads 20 14 468 30 'Your turn: mod files from Nexus' $headFont $orange)
-[void](Add-Label $cards.downloads 20 46 468 68 ('Sign in at nexusmods.com (a free account works). On each page this opens, click "Slow download" ' +
+[void](Add-Label $cards.downloads 20 10 468 30 'Your turn: mod files from Nexus' $headFont $orange)
+[void](Add-Label $cards.downloads 20 40 468 64 ('Sign in at nexusmods.com (a free account works). On each page this opens, click "Slow download" ' +
     '("Fast" with Premium); over 500 MB, pick "Standard download" in the pop-up. Choose the plain browser download, not the ' +
     'Nexus app or Vortex. Leave the files in Downloads: they are picked up here by themselves.') $small)
 $dList = New-Object System.Windows.Forms.ListView
-$dList.Location = Pt 20 116
-$dList.Size = Sz 468 168
+$dList.Location = Pt 20 108
+$dList.Size = Sz 468 162
 $dList.View = [System.Windows.Forms.View]::Details
 $dList.FullRowSelect = $true
 $dList.HideSelection = $false
@@ -304,16 +324,20 @@ $dList.Font = $small
 [void]$dList.Columns.Add('Size', (S 74), [System.Windows.Forms.HorizontalAlignment]::Right)
 [void]$dList.Columns.Add('Status', (S 106))
 $cards.downloads.Controls.Add($dList)
+$dNote = Add-Label $cards.downloads 20 174 468 96 '' $small $orange   # between the list and the bar, only when there is news
+$dNote.Visible = $false
 $dBar = New-Object System.Windows.Forms.ProgressBar
-$dBar.Location = Pt 20 290
-$dBar.Size = Sz 468 14
+$dBar.Location = Pt 20 276
+$dBar.Size = Sz 468 12
 $dBar.Maximum = 1000
 $cards.downloads.Controls.Add($dBar)
-$dCount = Add-Label $cards.downloads 20 307 468 22 '' $small
-$dMore = Add-Button $cards.downloads 20 340 128 36 'Open next pages'
-$dAll = Add-Button $cards.downloads 154 340 96 36 'Open all'
-$dReopen = Add-Button $cards.downloads 256 340 116 36 'Reopen pages'
-$dStop = Add-Button $cards.downloads 378 340 110 36 'Stop for now'
+$dCount = Add-Label $cards.downloads 20 291 468 20 '' $small
+$dMore = Add-Button $cards.downloads 20 316 128 34 'Open next pages'
+$dAll = Add-Button $cards.downloads 154 316 96 34 'Open all'
+$dReopen = Add-Button $cards.downloads 256 316 116 34 'Reopen pages'
+$dStop = Add-Button $cards.downloads 378 316 110 34 'Stop for now'
+$dOwn = Add-Button $cards.downloads 20 356 180 34 'I already have the files'
+$dOwnText = Add-Label $cards.downloads 210 356 278 34 "For your own files: the mods' authors don't allow passing them on." $small $dim
 
 # --- the end
 $cards.finish = New-Card
@@ -380,6 +404,7 @@ function Write-WindowError($Err) {
 
 function Show-View([string]$Name) {
     foreach ($k in $cards.Keys) { $cards[$k].Visible = ($k -eq $Name) }
+    $listPanel.Visible = ($Name -ne 'pc')
     $changed = $ui.view -ne $Name
     $ui.view = $Name
     if ($changed) { $form.Refresh(); Save-Shot $Name }
@@ -487,6 +512,7 @@ function Start-Updater {
     # A PowerShell 7 parent's module path breaks Windows PowerShell's modules (as in Update.cmd)
     if ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) { $psi.EnvironmentVariables.Remove('PSModulePath') }
     $psi.EnvironmentVariables['SKYCOOP_WINDOW_PID'] = [string]$PID   # update.ps1 stops if this window is gone
+    $psi.EnvironmentVariables['SKYCOOP_WINDOW_LEVEL'] = '2'          # this window knows the question "pc"
     $ui.proc = [System.Diagnostics.Process]::Start($psi)
 }
 
@@ -502,6 +528,13 @@ function Show-Ask($E) {
     $ui.askId = [string]$E.id
     Set-CurrentStage 'person'
     switch ([string]$E.kind) {
+        'pc' {
+            Show-PcChecks $E
+            $status.Text = 'Your turn: have a look, then click Start'
+            if (-not $E.can_start) { $status.Text = 'Your turn: the orange points' }
+            if ($ui.view -eq 'pc') { $ui.shotTag = 'pc' }
+            Show-View 'pc'
+        }
         'confirm' {
             $cText.Text = [string]$E.text
             $cDetail.Text = [string]$E.detail
@@ -559,10 +592,14 @@ function Show-Ask($E) {
                 $it.Tag = [string]$x.archive
                 $it.ToolTipText = [string]$x.url
                 [void]$dList.Items.Add($it)
-                $ui.dl[[string]$x.archive] = @{ item = $it; size = [double]$x.size; state = 'waiting' }
+                $ui.dl[[string]$x.archive] = @{ item = $it; size = [double]$x.size; state = 'waiting'; info = '' }
             }
             $dList.EndUpdate()
-            foreach ($b in $dMore, $dAll, $dReopen, $dStop) { $b.Enabled = $true }
+            $ui.loading = 0
+            $ui.folder = [string]$E.folder
+            Set-Copying $false
+            $dOwn.Visible = [bool]$E.own_files; $dOwnText.Visible = [bool]$E.own_files   # an older updater doesn't know it
+            Show-DownloadNote '' $orange
             Update-DownloadCount
             Show-View 'downloads'
         }
@@ -570,31 +607,133 @@ function Show-Ask($E) {
     try { $form.Activate() } catch {}   # flashes the taskbar button when another window has the focus
 }
 
+function Show-PcChecks($E) {
+    <# One row for each check, the ones to do first. #>
+    $kList.SuspendLayout()
+    $kList.Controls.Clear()
+    $kList.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
+    $y = 0
+    foreach ($state in 'todo', 'info', 'ok') {
+        foreach ($c in @($E.checks | Where-Object { $_.state -eq $state })) {
+            $mark = $Glyph.person; $color = $orange
+            if ($state -eq 'ok') { $mark = $Glyph.done; $color = $green } elseif ($state -eq 'info') { $mark = 'i'; $color = $blue }
+            [void](Add-Label $kList 0 $y 24 22 $mark $bold $color)
+            $text = [string]$c.name + ': ' + [string]$c.text
+            if ($state -ne 'ok') {
+                [void](Add-Label $kList 26 $y 386 20 ([string]$c.name) $bold)
+                $y += 20
+                $text = [string]$c.text
+            }
+            $h = (Measure-Text $text $small 386) + 2
+            [void](Add-Label $kList 26 $y 386 $h $text $small)
+            $y += $h
+            if ($c.link) {
+                $b = Add-Button $kList 26 ($y + 2) 190 30 ([string]$c.link.label)
+                $b.Tag = [string]$c.link.url
+                $b.Add_Click({ param($s, $ev) Open-Page ([string]$s.Tag) })
+                $y += 34
+            }
+            $y += 7
+        }
+    }
+    $kList.ResumeLayout()
+    $kComing.Text = @($E.lines) -join "`r`n`r`n"
+    $kStart.Enabled = [bool]$E.can_start; $kCheck.Enabled = $true; $kStop.Enabled = $true
+    if ($E.can_start) { $kHint.Text = '' } else { $kHint.Text = 'Please do the orange points first, then click "Check again".' }
+}
+
+function Measure-Text([string]$Text, $Font, [double]$Width) {
+    <# How high this text gets in a label of that width, in layout numbers. #>
+    $flags = [System.Windows.Forms.TextFormatFlags]'WordBreak, NoPrefix'
+    $size = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $Font, (Sz ($Width - 6) 4000), $flags)
+    return [Math]::Ceiling($size.Height / $Scale) + 1
+}
+
+function Show-DownloadNote([string]$Text, $Color) {
+    <# News about the downloads, between the list and the bar: the list makes room for it. #>
+    if ($dNote.Text -eq $Text -and $dNote.ForeColor -eq $Color) { return }
+    $dNote.Text = $Text
+    $dNote.ForeColor = $Color
+    $dNote.Visible = [bool]$Text
+    $h = 0
+    if ($Text) { $h = [Math]::Min(96, (Measure-Text $Text $small 468)) }   # longer: cut, the rest shows under the mouse
+    $gap = 0; if ($h) { $gap = 4 }
+    $dList.Size = Sz 468 (162 - $h - $gap)
+    $dNote.Location = Pt 20 (270 - $h)
+    $dNote.Size = Sz 468 $h
+}
+
+function Set-Copying([bool]$On) {
+    $ui.copying = $On
+    foreach ($b in $dMore, $dAll, $dReopen, $dOwn) { $b.Enabled = -not $On }
+    $dStop.Enabled = $true
+}
+
 function Update-DownloadCount {
     $n = $ui.dl.Count
     if ($n -eq 0) { return }
     $done = @($ui.dl.Values | Where-Object { $_.state -eq 'done' })
-    $open = @($ui.dl.Values | Where-Object { $_.state -eq 'opened' }).Count
+    $open = @($ui.dl.Values | Where-Object { $_.state -eq 'opened' -and 'loading', 'held', 'gone' -notcontains $_.info }).Count
     $total = [double]($ui.dl.Values | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
     $have = [double]($done | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
     # [double] on both sides: with a plain 1 first, PowerShell picks Math.Max(int, int) and 20 GB overflows it
     $dBar.Value = [int][Math]::Min([double]1000, [Math]::Round(1000.0 * $have / [Math]::Max([double]1, $total)))
-    $dCount.Text = '{0} of {1} files here ({2} of {3}); {4} page(s) open and waiting' -f $done.Count, $n, (Format-Size $have), (Format-Size $total), $open
+    $dCount.Text = '{0} of {1} files here ({2} of {3}); {4} page(s) open, {5} downloading' -f $done.Count, $n, (Format-Size $have), (Format-Size $total), $open, $ui.loading
     $status.Text = 'Your turn: Nexus downloads. {0} of {1} files here.' -f $done.Count, $n
+    if ($ui.folder) { $status.Text += " They are picked up from $($ui.folder)" }
 }
 
 function Set-Download($E) {
     $d = $ui.dl[[string]$E.archive]
     if (-not $d -or $d.state -eq 'done') { return }
     $d.state = [string]$E.state
-    $sub2 = $d.item.SubItems[2]
-    if ($d.state -eq 'opened') { $sub2.Text = 'Page open'; $sub2.ForeColor = $blue }
-    elseif ($d.state -eq 'done') {
-        $sub2.Text = 'Here ' + $Glyph.done; $sub2.ForeColor = $green
-        $dList.Items.Remove($d.item); [void]$dList.Items.Add($d.item)   # arrived files go to the bottom: open pages stay in view
-    }
+    if ($d.state -eq 'done') { $d.info = '' }
+    Show-DownloadState $d
+    if ($d.state -eq 'done') { $dList.Items.Remove($d.item); [void]$dList.Items.Add($d.item) }   # arrived files go to the bottom: open pages stay in view
     Update-DownloadCount
-    if ($d.state -eq 'done') { $ui.shotDl = $true }
+    if ($d.state -eq 'done') { $ui.shotTag = 'download-arrived' }
+}
+
+function Show-DownloadState($D) {
+    $k = $D.state; if ($D.info) { $k = $D.info }
+    $t = switch ($k) {
+        'opened' { 'Page open', $blue }
+        'loading' { 'Downloading', $blue }
+        'held' { 'Downloaded', $blue }   # and not taken yet: the note says why
+        'version' { 'Another version', $orange }
+        'incomplete' { 'Not complete', $orange }
+        'damaged' { 'Damaged', $orange }
+        'gone' { 'Not on Nexus', $red }
+        'done' { ('Here ' + $Glyph.done), $green }
+        default { 'Waiting', $grey }
+    }
+    $sub2 = $D.item.SubItems[2]
+    if ($sub2.Text -ne $t[0]) { $sub2.Text = $t[0]; $sub2.ForeColor = $t[1] }
+}
+
+function Set-DownloadInfo($E) {
+    <# What the browser is doing with each file, and what the person should know. #>
+    $now = @{}
+    foreach ($x in @($E.items)) { if ($x) { $now[[string]$x.archive] = [string]$x.state } }
+    foreach ($k in $ui.dl.Keys) {
+        $d = $ui.dl[$k]
+        if ($d.state -eq 'done' -or $d.info -eq [string]$now[$k]) { continue }
+        $d.info = [string]$now[$k]
+        Show-DownloadState $d
+    }
+    $ui.loading = [int]$E.loading
+    Update-DownloadCount
+    $notes = @($E.notes | Where-Object { $_ })
+    foreach ($n in $notes) { if ($dNote.Text.IndexOf([string]$n) -lt 0) { Add-Log "(note) $n" } }
+    if (-not $ui.copying) { Show-DownloadNote ($notes -join "`r`n") $orange }
+    $ui.shotTag = 'download-news'
+}
+
+function Set-OwnFiles($E) {
+    <# The person's own files are being copied; the updater looks at nothing else meanwhile. #>
+    if ([string]$E.state -eq 'end') { Set-Copying $false; Show-DownloadNote ([string]$E.text) $orange }
+    else { Set-Copying $true; Show-DownloadNote ([string]$E.text) $blue }
+    $ui.shotTag = 'own-files'
 }
 
 function Show-Finish($E) {
@@ -610,8 +749,8 @@ function Show-Finish($E) {
         foreach ($s in $Stages) { if ($s.state -ne 'done') { $s.state = 'done'; Show-StageState $s } }
         $fGlyph.Text = $Glyph.done; $fGlyph.ForeColor = $green
         $fHead.Text = 'All done'; $fHead.ForeColor = $green
-        if (-not $text) { $text = 'This PC matches the host.' }
-        $fExtra.Text = 'Play from the Skyrim Co-op shortcut on your desktop. Ask the host for the server address and password.'
+        if (-not $text) { $text = "This PC matches the makers' release." }
+        $fExtra.Text = 'Play from the Skyrim Co-op shortcut on your desktop. One of you clicks Host this session there and sends the other the invite.'
         if ($Mode -eq 'Install') { $fMain.Text = 'Open Skyrim Co-op'; $fMain.Tag = 'launcher' } else { $fMain.Visible = $false }
         $fSecond.Visible = $false
     } elseif ($code -eq 2) {
@@ -619,8 +758,9 @@ function Show-Finish($E) {
         $fGlyph.Text = $Glyph.person; $fGlyph.ForeColor = $orange
         $fHead.Text = 'Paused: waiting for you'; $fHead.ForeColor = $orange
         if (-not $text) { $text = 'Stopped before the end.' }
-        $fExtra.Text = ('Come back later: nothing is lost. Open this setup again (or click Update in Skyrim Co-op) ' +
-                        'and it continues where it stopped. Finished downloads are kept.')
+        $how = 'click Update in Skyrim Co-op later'
+        if ($Mode -eq 'Install') { $how = 'start SkyrimCoop-Setup.cmd again later' }   # no Skyrim Co-op yet: its shortcut comes at the end
+        $fExtra.Text = "Nothing is lost. Click Continue now, or ${how}: it continues where it stopped."
         $fMain.Text = 'Continue now'; $fMain.Tag = 'again'
         $fSecond.Text = 'Open log'; $fSecond.Tag = 'log'
     } else {
@@ -629,7 +769,7 @@ function Show-Finish($E) {
         $fHead.Text = 'Something went wrong'; $fHead.ForeColor = $red
         if (-not $text) { $text = 'The update failed.' }
         $fExtra.Text = ('Nothing is lost: fix what it says and click Try again, now or later. ' +
-                        'If it fails again, click Open log and send that file to the host.')
+                        'If it fails again, click Open log and send that file to the makers.')
         $fMain.Text = 'Try again'; $fMain.Tag = 'again'
         $fSecond.Text = 'Open log'; $fSecond.Tag = 'log'
     }
@@ -649,17 +789,22 @@ function Invoke-Event($E) {
         }
         'release' {
             $ui.release = $E
-            $sub.Text = 'Folder: {0}     Host release: {1}' -f $Root, (Format-Release ([string]$E.latest))
-            if ($E.notes -and [string]$E.latest -ne [string]$E.installed) { $wNews.Text = "What's new from the host:`r`n" + [string]$E.notes }
+            $sub.Text = 'Folder: {0}     Release: {1}' -f $Root, (Format-Release ([string]$E.latest))
+            if ($E.notes -and [string]$E.latest -ne [string]$E.installed) { $wNews.Text = "What's new:`r`n" + [string]$E.notes }
         }
         'ask' { Flush-Log; Show-Ask $E }
         'note' { if ([string]$E.id -eq $ui.askId) { $sNote.Text = [string]$E.text; Add-Log ([string]$E.text); $ui.shotNote = $true } }
         'dl' { if ([string]$E.id -eq $ui.askId) { Set-Download $E } }
+        'dlinfo' { if ([string]$E.id -eq $ui.askId) { Set-DownloadInfo $E } }
+        'dlcopy' { if ([string]$E.id -eq $ui.askId) { Set-OwnFiles $E } }
         'finish' { Flush-Log; Show-Finish $E }
     }
 }
 
 # ------------------------------------------------------------------ buttons
+$kStart.Add_Click({ foreach ($b in $kStart, $kCheck, $kStop) { $b.Enabled = $false }; Send-Answer 'start'; Set-CurrentStage 'current'; $status.Text = 'Starting ...'; Show-View 'work' })
+$kCheck.Add_Click({ foreach ($b in $kStart, $kCheck, $kStop) { $b.Enabled = $false }; Send-Answer 'check'; $status.Text = 'Checking again ...' })
+$kStop.Add_Click({ foreach ($b in $kStart, $kCheck, $kStop) { $b.Enabled = $false }; Send-Answer 'stop' })
 $cYes.Add_Click({ $cYes.Enabled = $false; $cNo.Enabled = $false; Send-Answer 'yes'; Set-CurrentStage 'current'; $status.Text = 'Installing ...'; Show-View 'work' })
 $cNo.Add_Click({ $cYes.Enabled = $false; $cNo.Enabled = $false; Send-Answer 'no' })
 $pCheck.Add_Click({ Send-Answer 'check'; $status.Text = 'Checking again ...' })
@@ -671,7 +816,21 @@ $sStop.Add_Click({ $sCheck.Enabled = $false; $sStop.Enabled = $false; Send-Answe
 $dMore.Add_Click({ Send-Answer 'more' })
 $dAll.Add_Click({ Send-Answer 'all' })
 $dReopen.Add_Click({ Send-Answer 'reopen' })
-$dStop.Add_Click({ foreach ($b in $dMore, $dAll, $dReopen, $dStop) { $b.Enabled = $false }; Send-Answer 'stop' })
+$dStop.Add_Click({ foreach ($b in $dMore, $dAll, $dReopen, $dOwn, $dStop) { $b.Enabled = $false }; Send-Answer 'stop' })
+$dOwn.Add_Click({
+    $path = $env:SKYCOOP_PICK_FOLDER   # testing only
+    if (-not $path) {
+        $f = New-Object System.Windows.Forms.FolderBrowserDialog
+        $f.Description = 'Pick the folder or USB stick with your files. Folders inside it are searched too. Everything is copied: your files stay where they are.'
+        $f.ShowNewFolderButton = $false
+        if ($f.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { $path = $f.SelectedPath }
+        $f.Dispose()
+    }
+    if (-not $path -or $ui.view -ne 'downloads') { return }   # all files may have arrived behind the dialog
+    Set-Copying $true
+    Show-DownloadNote "Looking through $path ..." $blue
+    Send-Answer 'folder' @{ path = $path }
+})
 $dList.Add_DoubleClick({
     $it = @($dList.SelectedItems)[0]
     if ($it -and $ui.dl[[string]$it.Tag].state -ne 'done') { Send-Answer 'open' @{ archive = [string]$it.Tag } }
@@ -710,7 +869,7 @@ foreach ($b in $fMain, $fSecond) {
 
 $form.Add_FormClosing({ param($s, $ev)
     if ($ui.proc -and -not $ui.proc.HasExited -and -not $ui.finished) {
-        $waiting = @('confirm', 'person', 'steam', 'downloads') -contains $ui.view
+        $waiting = @('pc', 'confirm', 'person', 'steam', 'downloads') -contains $ui.view
         if (-not $waiting -and -not $ui.legacy) {
             $what = 'it'; $idx = Get-StageIndex $ui.current; if ($idx -ge 0) { $what = $Stages[$idx].name }
             $r = [System.Windows.Forms.MessageBox]::Show($form, "Setup is still working ($what). Stop it now?`r`n`r`nNothing is lost: open it again later and it continues where it stopped.",
@@ -734,14 +893,14 @@ $timer.Add_Tick({
             if ($ui.proc.HasExited) {
                 $c = $ui.proc.ExitCode
                 $t = 'The update stopped with an error (see its window or the log).'
-                if ($c -eq 0) { $t = 'This PC matches the host.' } elseif ($c -eq 2) { $t = 'The update is waiting for you (see what it said in its window).' }
+                if ($c -eq 0) { $t = "This PC matches the makers' release." } elseif ($c -eq 2) { $t = 'The update is waiting for you (see what it said in its window).' }
                 Show-Finish ([pscustomobject]@{ code = $c; text = $t; log = $null })
             }
             return
         }
         foreach ($e in (Read-Events)) { try { Invoke-Event $e } catch { Write-WindowError $_ } }
         Flush-Log
-        if ($ui.shotDl) { $ui.shotDl = $false; Save-Shot 'download-arrived' }
+        if ($ui.shotTag) { $tag = $ui.shotTag; $ui.shotTag = $null; Save-Shot $tag }
         if ($ui.shotNote) { $ui.shotNote = $false; Save-Shot 'note' }
         if (-not $ui.finished -and $ui.proc.HasExited) {
             foreach ($e in (Read-Events)) { try { Invoke-Event $e } catch { Write-WindowError $_ } }

@@ -235,7 +235,7 @@ function Get-SystemText {
     $rel = 'unknown'; if ($us -and $us.release) { $rel = [string]$us.release }
     $kit = 'unknown'; if ($ki -and $ki.kit_id) { $kit = [string]$ki.kit_id }
     $o.Add("Release installed:  $rel   (kit $kit)")
-    if ($fs) { $o.Add("Last check:         verified kit $($fs.verified_kit), identical to the host: $($fs.identical), fingerprint $($fs.fingerprint)") }
+    if ($fs) { $o.Add("Last check:         verified kit $($fs.verified_kit), identical to the makers' release: $($fs.identical), fingerprint $($fs.fingerprint)") }
     $o.Add("Install folder:     $Root")
     $o.Add("Documents folder:   $Documents")
     try {

@@ -5,11 +5,18 @@ Special Edition co-op game (Skyrim Together Reborn 1.8.4). The host built and
 tested the setup. Your job is to reproduce it on this PC **exactly**, not to
 design or improve it.
 
-**Done means:** the updater ends with `All done: this PC matches the host`
+**Done means:** the updater ends with `All done: this PC matches the makers' release`
 (exit code 0). That is `python -I tools/friend.py verify` printing
-`RESULT: IDENTICAL to the host`. Skyrim Together only works when both PCs load
+`RESULT: IDENTICAL to the makers' release`. Skyrim Together only works when both PCs load
 byte-identical plugins, scripts, DLLs and behavior files, so "close enough"
 fails in game.
+
+**The person can do all of it without you.** `SkyrimCoop-Setup.cmd` and **Update** show every
+step in a window, with a button for each thing the person has to do (**Open Steam console**,
+**Open next pages**, **I already have the files**), and **Set up AI voices** in the Skyrim Co-op
+window sets up the voices. `README.md` explains them. If a window is open, let it work and help
+with what it asks for. In the windows and in `README.md`, "the makers" are who this file calls
+the host; whoever runs the server is "the player who hosts".
 
 ## How to work
 
@@ -29,7 +36,7 @@ failure, reboot or step the person did. The exit code says what happened:
 |---|---|---|
 | 0 | identical to the host | the hand-off (step 6) |
 | 2 | waiting for the person | read the `YOUR TURN` lines: Steam console (step 2), Nexus downloads (step 4), or a prerequisite only the person can fix (step 1). Help with it, then run it again. |
-| 1 | failed | read the `FAILED` line and the output above it (full log: newest file in `.work\update-logs`). Fix what it names (see "When verify says DIFFERENT"), then run it again. |
+| 1 | failed | read the `FAILED` line, which starts with the reason, and the output above it (full log: newest file in `.work\update-logs`). Fix what it names (see "When verify says DIFFERENT"), then run it again. |
 | 3 | only with `-Check`: a newer release is available | |
 
 - `-Unattended` never waits for the keyboard. It then answers **yes** to
@@ -62,7 +69,7 @@ nearby:
 - be signed in to **nexusmods.com** (a free account works) in the browser they
   use (step 4);
 - approve Windows admin (UAC) prompts for the 7-Zip and Visual C++ installs;
-- get the server address and password from the host before playing.
+- get the invite from the other player before playing, if that one hosts.
 
 ## Steps
 
@@ -75,15 +82,22 @@ winget install -e --id 7zip.7zip
 winget install -e --id Microsoft.VCRedist.2015+.x64
 ```
 
+No `winget` on this PC, or it fails? The updater then exits 2 and says what is missing and
+where it comes from (`Waiting for the person: install 7-Zip from https://www.7-zip.org/, then
+run Update again.`). The person installs it from there, and you run the updater again. (Their
+setup window has a button for each page instead.) Python must not come from the Microsoft
+Store: the updater doesn't use that one.
+
 After installing Python, a new shell may still resolve `python` to the
 Microsoft Store stub, which opens the Store and prints nothing. In that case,
 use `py -3.12` or `%LOCALAPPDATA%\Programs\Python\Python312\python.exe`.
 
 Only the person can install Steam, buy or install Skyrim, switch the game
 language to English, or free disk space. Ask them. Keep this folder out of
-OneDrive and Program Files, and keep its path short (`C:\Games\SkyrimCoop` is
-ideal). If it's in the wrong place, ask the person to move it **before**
-building anything.
+OneDrive, Program Files and Steam's own Skyrim folder, and keep its path short
+(`C:\Games\SkyrimCoop` is ideal). If it's in the wrong place, ask the person to
+move it **before** building anything. A finished folder can be moved too ("Move it
+to another folder" in `README.md`): run the updater once in the new place.
 
 ### 2. Steam depots (the person does this)
 The setup runs game exe 1.6.1170, which Steam only provides through its console.
@@ -135,7 +149,8 @@ each other's tabs.
 - If a link is dead, the file is hidden or archived, or `adopt` never accepts
   a file you downloaded, stop. Tell the person to ask the host, and include
   the mod name and link.
-- Optional mods (`--all`) aren't needed. `status` counts only the needed ones.
+- Optional mods (`--all`) aren't needed. `status` counts only the needed ones,
+  and `adopt` leaves the files of the others where they are.
 - Don't handle the person's passwords or API keys. They sign in themselves.
 
 ### 5. Install and verify
@@ -171,15 +186,17 @@ Tell the person:
   updates.
 - Read `COOP_GUIDE.md` (how to connect, house rules, what doesn't sync).
 - Either PC can host, picked in that window. When the other player hosts, they
-  send an invite (address and server password), and the person copies it and clicks
-  **Join friend**. After that **Play** does the same again. The game joins the
+  send an invite (address and server password), and the person copies all of it and clicks
+  **Join friend**. After that **Play** does the same again. The first time, the order
+  matters: first the invite, then **Join friend** ("The first time you play" in
+  `README.md`). The game joins the
   server by itself after each save load and after a dropped connection, and the
-  usual host's game puts them in the party ("Auto-join and auto-party" in
+  party leader's game puts them in the party ("Auto-join and auto-party" in
   `COOP_GUIDE.md`). Clicking Disconnect in the game pauses it until they connect by
   hand or use **Join friend** again. Don't handle the invite yourself.
 - To host here: **Host this session** ("Hosting from this PC" below).
 - AI NPC voices (Mantella, see `MANTELLA.md`): **Play** starts the voice relay; they
-  leave its window open while playing. After a setup you do once ("Hosting from this
+  leave its black window open while playing, and on the PC that hosts the server's too. After a setup you do once ("Hosting from this
   PC" below) this PC runs its own Mantella, so this person can talk to NPCs too,
   whoever hosts. Without it, they only hear the other player's conversations.
   Play (every time, because an update can bring the file back) then renames this PC's
@@ -199,7 +216,16 @@ a 6.6 GB model, and opens two ports from the internet to this PC while they
 host.
 
 ### Setup (once)
-Work in this folder, in PowerShell.
+**Set up AI voices** in the Skyrim Co-op window does steps 2 to 7 by itself. Ask the person to
+click it, or run it without a window:
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\voices-setup.ps1 -Unattended   # 0: works, 1: failed, 2: the person has to do something
+```
+`-CheckOnly` only looks at the PC. The log is `.work\mantella-setup.log`. It switches the voices on
+only after a good test answer. By hand, step 5 switches them on before the test in step 6; to avoid
+that, use `setup-host --pull --untested` there, then `check --ready`.
+
+By hand, in this folder, in PowerShell:
 
 **1. Be up to date.** Run `.\Update.cmd -NoPause -Unattended` until it exits 0.
 Both PCs need the same release.
@@ -242,6 +268,10 @@ Mantella's `config.ini`:
 ```powershell
 & $py -I tools\mantella_mirror.py setup-host --pull
 ```
+`config.ini` is one file for the whole PC. If the person already uses Mantella in another
+Skyrim (`mantella_mirror.py whose` says `own`), tell them first that its settings are
+replaced and that the old ones stay in `Documents\My Games\Mantella` as
+`config.ini.before-coop`. Without the model nothing is written.
 It must end with `This PC can run the AI voices.` Nothing else has to be
 downloaded: the voices (Piper) and the speech recognition (Moonshine) come with
 the Mantella mod.
@@ -297,18 +327,26 @@ those ports again.
   **this player enters an area first** when they want to talk to someone there.
   If the other player hears nothing, both leave and this player goes back in
   first.
-- The usual host is still the party leader, so quests keep syncing from them.
+- The party leader stays the same whoever hosts, so quests keep syncing from them: the
+  player who hosted the first time the two played together. An invite that ends with
+  `Leader: the sender` tells the other game to follow, also when both hosted alone before
+  that. If both hosted alone and it doesn't end like that (its sender first played with an
+  older release), both games may count as leader. If the wrong player leads then, that
+  player presses F2, opens **Player Manager** and picks **Make leader** on the other one,
+  maybe again the next time.
 - NPCs don't remember conversations held on the other PC: Mantella keeps those
   in `Documents\My Games\Mantella` on the PC that ran it.
 
 ### If something is wrong
 | What | Do |
 |---|---|
-| `The router did not open the ports` | Turn on UPnP in the router, or forward UDP 10578 and TCP 10579 to this PC. The person does that. |
+| `The router did not open the ports` | Turn on UPnP in the router, or forward UDP 10578 and TCP 10579 to this PC. The person does that. With ports forwarded by hand this line stays (nothing here can check them), and the invite works. |
+| `Your internet address is new`, or the other player's game says `Can't reach ... yet` | The person clicks **Copy invite** in **Host this session**, which looks the address up again, and sends it. The other player closes Skyrim and clicks **Join friend**. |
+| `the invite uses your ZeroTier address`, but the other player isn't on that ZeroTier network | Turn on UPnP in the router or turn ZeroTier off (the person does that). Then **Stop hosting** and **Start hosting**, and send the new invite. |
 | `Your router has no public address of its own` | Port forwarding can't work on that connection. Use ZeroTier (`COOP_GUIDE.md`, Networking). |
 | The other player can't connect, but the ports are open | The firewall prompt was missed (step 1 above). |
 | The other player connects but hears no NPCs | Python isn't allowed in the firewall, or TCP 10579 isn't forwarded. The relay window says when they connect. |
-| `-Status` says only the other PC runs Mantella | `setup-host` didn't finish: run steps 5 and 6 again, then stop and start hosting. |
+| `-Status` says `Mantella is not set up on this PC` | `setup-host` didn't finish: run steps 5 and 6 again, then stop and start hosting. |
 | "Failed to connect to localhost port 4999" in the game | Mantella.exe isn't running here. If the voices are set up, close the game and click Play again. |
 | Answers take many seconds | Run step 6 while the game runs. Less than `100% on the GPU` means the graphics memory is full (next line). |
 | NPCs don't answer | The Mantella.exe window (it opens with the game) shows the error. Run step 6. If it isn't open, close the game and click Play again. |
@@ -383,6 +421,7 @@ co-op risk and source; the host downloads, installs and tests it.
 | `Update.cmd`, `tools/update.ps1` | The installer and updater (above). |
 | `Launcher.cmd`, `tools/launcher.ps1` | The Skyrim Co-op window, the same one on both PCs: Play, Update (opens the setup window), Host this session, Join friend, AI voices, Send logs. Who hosts is kept in `.work\session.json`, the other player's address and password in `.work\mantella_mirror.json`. While Skyrim runs it is a tray icon (dot: green fine, orange relay not connected or an update waiting, red the server hosted here stopped) and it comes back when the game closes. Before Play it puts `Mantella.exe` in place or hides it (`mantella_mirror.py backend`), starts the voice relay (`host` or `join`), and writes the server for the game to join (`SkyrimTogetherReborn\UI\coop-session.js`, in Local Settings or `MO2\overwrite`; it holds the password). Before Play and after the game it runs `skymod.py close-helpers` / `tidy-overwrite --close-helpers` (output in `.work\after-game.log`). One launcher at a time; after an update that changed it, it reopens itself. |
 | `tools/friend-host.ps1`, `tools/server_sync.py`, `tools/upnp.ps1` | **Host this session**: runs the server on this PC ("Hosting from this PC"). |
+| `tools/voices-setup.ps1` | **Set up AI voices**: Ollama, the model, a test answer and the microphone ("Setup (once)" above). |
 | `tools/friend.py` | The stages the updater runs. `status` shows them. |
 | `tools/skymod.py`, `tools/skylib/` | The host's installer and checker (`friend.py` calls it). |
 | `modlist/install.json` | Install recipes: archives, FOMOD choices, order. |

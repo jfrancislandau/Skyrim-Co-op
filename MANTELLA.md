@@ -3,8 +3,8 @@
 Mantella lets you talk to NPCs by voice and they answer with generated
 dialogue and generated voices. A PC with the voices set up runs its own: the
 language model on its graphics card through Ollama, and Mantella.exe, which makes
-the voices. The usual host's PC (RTX 4090) is set up. Player 2's can be too: see
-[Setting up the voices on player 2's PC](#setting-up-the-voices-on-player-2s-pc).
+the voices. The makers' PC (RTX 4090) is set up. For any other, see
+[Setting up the voices](#setting-up-the-voices).
 
 **Both players hear every NPC say the same thing**, with subtitles and lip sync,
 whoever is talking to it: the voice relay copies each new line to the other PC. A
@@ -39,7 +39,7 @@ server doesn't matter for this.
 Nothing extra to do: **Play** in the Skyrim Co-op window starts all of it, on both PCs.
 - Ollama, if this PC has the voices set up. Mantella.exe starts with the game, and the
   Skyrim Co-op window closes it after the game, once the NPC's memories are saved.
-- The voice relay (`tools\mantella_mirror.py`), in its own window: `host` on the PC that
+- The voice relay (`tools\mantella_mirror.py`), in its own black window: `host` on the PC that
   runs the server, where it waits on TCP 10579, and `join` on the other PC, where it
   connects with the address and password from the invite. Either can start first; it
   keeps trying. Leave the window open: it shows a line for every voice file it sends or
@@ -57,15 +57,15 @@ python -I tools\mantella_mirror.py join                          # later session
 **Ctrl+C** in the window stops it and frees the graphics memory. If the `host` window
 closes at once, the relay is already running, or port 10579 is taken.
 
-## Setting up the voices on player 2's PC
+## Setting up the voices
 
-It needs a 16 GB graphics card and a one-time setup, which `CLAUDE.md` in player 2's
-folder walks their Claude through ("Hosting from this PC"): Ollama, then
+It needs an NVIDIA graphics card with 16 GB and a one-time setup: the button **Set up AI
+voices** in the Skyrim Co-op window does it. By hand it is Ollama, then
 ```powershell
-python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, writes Mantella's config.ini
+python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, then writes Mantella's config.ini
 python -I tools\mantella_mirror.py check --reply        # must end with "all good" and "100% on the GPU"
 ```
-From then on that player can talk to NPCs too, whoever hosts. Both PCs need this version
+From then on the player at that PC can talk to NPCs too, whoever hosts. Both PCs need this version
 of the relay: with an older one on either side, only the lines from the PC that hosts are shared.
 
 ## Talking to NPCs
@@ -126,7 +126,7 @@ of the relay: with an older one on either side, only the lines from the PC that 
   dialogue menu also need **General Subtitles** on in the game's settings.
 
 How it works: Mantella has no setting for this and never looks at the distance once a
-conversation runs. The **Co-op Mantella Range** mod (`tools\mantella_range.py`) looks once a
+conversation runs. The **Co-op Mantella Range** mod (made for this setup) looks once a
 second, and the Mantella spell goes through it first. Mantella.exe also gets a small fix
 (`modlist\patches\mantella`): it used to finish waiting for your words before it handled
 "end the conversation", and it never closed the mic.
@@ -153,8 +153,10 @@ the log says that the NPC may not remember that conversation.
   don't know something. They still get small things wrong, such as who is related to whom.
 - Before the dragon comes, people in **Helgen** don't know about it. Mantella's own life
   stories had them mourn the dead on your first morning.
-- Leaving works by walking away or with "goodbye". Any sentence with "bye" in it ends the
-  conversation, also one meant for the other player.
+- Leaving works by walking away or with "goodbye". To each other, say "bye": "Okay, bye Sam, see you
+  tomorrow" usually doesn't end the NPC's conversation. "Goodbye" and a bare "Bye!" do end it, unless they
+  come within a minute after words that the NPC ignored. If the NPC doesn't react to your goodbye, say it
+  once more after a few seconds: the second one always ends the conversation.
 
 ## Settings (a PC with the voices set up)
 
@@ -169,7 +171,12 @@ yourself stays.
 `data\Skyrim\character_overrides\coop_helgen.json`. The next **Play** leaves it that way and gives
 the model the memory size that this file asks for (8K before December 2026). If a later update changes
 a prompt, that prompt comes back. `setup-host` brings all of the project's values back.
-`config.ini.before-coop` is the file from before the first `setup-host`, if there was one.
+
+**If you use Mantella in another Skyrim on this PC too:** both use this one `config.ini`. `setup-host`
+replaces its settings once the language model is there, and keeps the file from before as
+`config.ini.before-coop`. To get yours back, delete `config.ini`, give that file its name, and delete
+`data\Skyrim\character_overrides\coop_helgen.json`. Then the co-op's Mantella has your settings too, until
+you set up the voices again.
 
 | Setting | Value | Why |
 |---|---|---|
@@ -187,23 +194,31 @@ a prompt, that prompt comes back. `setup-host` brings all of the project's value
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
-can change anything except Fast Response Mode. Don't write a `%` into a prompt there: Mantella
-saves it in a way that stops it from starting again. `qwen3:14b` was measured on 2026-12-23
+can change anything except Fast Response Mode. A `%` in a prompt is simply a `%` there (until
+December 2026 it stopped Mantella from starting again). `qwen3:14b` was measured on 2026-12-23
 and is not better: 88% of answers without a fault against 90 to 93%, with about twice
 the graphics memory, and it repeats itself more.
 
-Mantella.exe also gets two small fixes from the project (in `modlist\patches\mantella\coop_mantella`).
-Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when it starts.
+Mantella.exe also gets some small fixes from the project (in `modlist\patches\mantella\coop_mantella`), among them:
 - `chatter.py`: words that an NPC ignored are left out of the talk and of its memories. What
   happened in the game meanwhile, such as a fight or nightfall, still reaches the NPC with your
   next words. Only what is said aloud counts for the longest answer, and the model is asked again
   when it gives its note but no answer.
 - `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
   spoke until Mantella was started again.
+- `goodbye.py`: when there is more in a sentence than "bye", the model is asked first whom it is for.
+  That takes about 0.2 seconds, and 2 at most. The word "goodbye" ends the conversation without that
+  question, unless you spoke to each other within the last minute. In doubt it ends, and always when you
+  say goodbye again. After "Okay, bye Sam. What is there to eat?" the NPC answers the question. Other words
+  for the NPC in the same breath as a goodbye to a friend are lost.
+- `settings.py`: a `%` in `config.ini` no longer stops Mantella. It also starts again with a file that an
+  older version broke.
+
+Mantella's window says `Co-op fix on: ...` for each of them when it starts.
 
 ### Trying out a change
 
-In the host's project, `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
+Only on the makers' PC, and not in a release: `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
 jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
 the same rules, so two settings can be compared:
 ```powershell
@@ -214,6 +229,7 @@ python -I tools\npc_playtest.py show mine --faults
 python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
 python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
 python -I tools\npc_playtest.py run more --quick --only talkers       # players who say several sentences in one go
+python -I tools\npc_playtest.py run bye --quick --only goodbyes       # goodbyes to each other and to the NPC
 ```
 The rules only find faults: no answer, chatter answered, an attack for no reason, out of role, too
 long. An NPC that ignores chatter and says "Aye." to everything else gets 65%. So read the talks too (`show`).
@@ -274,7 +290,7 @@ inside Mantella's voice folder.
   started; `NOT on` means that a Mantella update changed that part. A line that takes over 5 seconds
   because the PC is very busy still gives the first message, but not every 16 lines. The same fix makes
   Mantella wait until Piper has closed a line's sound file. Without that, now and then a line was lost, and if it
-  was the last one of a reply, the NPC never answered again. To undo the fix, remove its line from
+  was the last one of a reply, the NPC never answered again. The makers can undo the fix: remove its line from
   the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
@@ -288,10 +304,12 @@ inside Mantella's voice folder.
   memory is full: lower the texture settings, or let the other PC host. **Send logs**
   includes how long each answer took.
 - **Crash when a conversation starts:** Mantella's page has crash reports
-  with Fuz Ro D'oh, which Alternate Perspective needs. Try a conversation in
-  the Solo profile first.
+  with Fuz Ro D'oh, which Alternate Perspective needs. Click **Send logs** and tell the
+  makers.
 
 ## What has been tested
+
+"The host" is the makers' PC here, and "the friend" the other one.
 
 - **Tested on the host without the game:** Mantella.exe in integrated mode,
   driven by a script that sends exactly the game's HTTP requests (an

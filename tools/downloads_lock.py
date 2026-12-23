@@ -5,6 +5,13 @@
   python -I tools/downloads_lock.py adopt     # move matching files from ~/Downloads into MO2/downloads (friend)
 
 Files are matched by MD5, so the friend's browser can name them anything.
+
+Two things in the lock are written by hand and kept by `lock` (see keep_extras):
+  "github_url"   next to "nexus": the same file, byte for byte, on its author's GitHub release page. friend.py
+                 fetch-direct takes it from there, so nobody has to click for it; the Nexus page stays the fallback.
+                 Goes when the archive changes: look for the new one (GitHub's API gives a sha256 for every file).
+  "adult"        the Nexus page is marked as adult content: a new account has to allow that first.
+tools/nexus_check.py says when either of them no longer fits.
 """
 from __future__ import annotations
 
@@ -25,6 +32,19 @@ def md5(p: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def keep_extras(entries: list[dict], before: list[dict]) -> None:
+    """Carry over what a person wrote into the lock: the second link while it's the same file, the adult mark while
+    it's the same Nexus page."""
+    same = {(x["archive"], x["md5"]): x for x in before}
+    adult = {x["nexus"]["mod"] for x in before if x.get("adult") and x.get("nexus")}
+    for x in entries:
+        old = same.get((x["archive"], x["md5"]), {})
+        if old.get("github_url") and not x.get("direct_url"):
+            x["github_url"] = old["github_url"]
+        if x.get("nexus") and x["nexus"]["mod"] in adult:
+            x["adult"] = True
 
 
 def lock() -> int:
@@ -58,16 +78,20 @@ def lock() -> int:
             elif direct:
                 entry["direct_url"] = direct
             entries.append(entry)
+    keep_extras(entries, json.loads(LOCK.read_text(encoding="utf-8"))["archives"] if LOCK.exists() else [])
     LOCK.write_text(json.dumps({"archives": entries}, indent=1), encoding="utf-8")
+    need = [x for x in entries if x["enabled"]]
+    off = f" The other {len(entries) - len(need)} are marked *optional/off*: nobody needs them." if len(need) < len(entries) else ""
     lines = ["# Downloads for the co-op setup", "",
-             f"{len(entries)} archives, {sum(x['size'] for x in entries) / 1e9:.1f} GB. Download each into your browser's "
-             "Downloads folder (any order), then run `python -I tools/downloads_lock.py adopt`. Files over 500 MB: "
-             "choose **Standard download** in the pop-up. Direct links download without Nexus.", "",
+             f"{len(need)} archives, {sum(x['size'] for x in need) / 1e9:.1f} GB.{off} Download each into your browser's "
+             "Downloads folder (any order), then run `python -I tools/friend.py adopt`. Files over 500 MB: "
+             "choose **Standard download** in the pop-up. Links to GitHub download without Nexus.", "",
              "| # | Mod | File | Size | Link |", "|---|---|---|---|---|"]
     for i, x in enumerate(sorted(entries, key=lambda x: (not x["enabled"], x["mod"] or "")), 1):
         url = (x.get("nexus") or {}).get("url") or x.get("direct_url") or ""
+        second = f" or [GitHub]({x['github_url']})" if x.get("github_url") else ""
         tag = "" if x["enabled"] else " (optional/off)"
-        lines.append(f"| {i} | {x['mo2_name']}{tag} | {x['archive'][:60]} | {x['size'] / 1e6:.1f} MB | [download]({url}) |")
+        lines.append(f"| {i} | {x['mo2_name']}{tag} | {x['archive'][:60]} | {x['size'] / 1e6:.1f} MB | [download]({url}){second} |")
     (PROJECT / "DOWNLOADS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"locked {len(entries)} archives; missing (not downloaded yet): {missing}")
     return 0

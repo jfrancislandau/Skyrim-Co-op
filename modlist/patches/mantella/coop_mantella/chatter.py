@@ -16,6 +16,7 @@ three sentences in one go the NPC had nothing left to answer with. Now only what
 import copy
 import logging
 import re
+import time
 
 from src.llm.client_base import ClientBase
 from src.llm.message_thread import message_thread
@@ -87,7 +88,7 @@ def apply() -> None:
                 break
             log.info("Only a note and no answer: asking once more")
         if isinstance(heard, UserMessage) and NOTE.fullmatch(said):
-            heard.not_for_npc = True
+            heard.not_for_npc = time.monotonic()   # goodbye.py asks when
             log.info("Not for the NPC: the last words are left out of the talk")
 
     def count_spoken(self, sentence, last, settings):

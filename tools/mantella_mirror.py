@@ -76,7 +76,8 @@ FILES = tuple(slot + ext for slot in SLOTS for ext in (".wav", ".lip"))
 PORT = 10579  # next to Skyrim Together's 10578
 MAGIC = b"MMIR1"
 SETTINGS_STATE = PROJECT / ".work" / "mantella_settings.json"  # the values last written to Mantella's config.ini
-VOICES_STATE = PROJECT / ".work" / "mantella_voices.json"  # setup-host worked here: this PC runs its own Mantella
+VOICES_STATE = PROJECT / ".work" / "mantella_voices.json"  # setup-host (or check --ready) worked here: this PC runs its own Mantella
+PEER_STATE = PROJECT / ".work" / "mantella_peer.json"  # while connected: does the other PC run one? The launcher reads it
 MAX_FILE = 32 * 1024 * 1024
 POLL = 0.01
 SETTLE = 0.015
@@ -463,7 +464,7 @@ def connect_handshake(sock: socket.socket, secret: str) -> None:
         raise ConnectionError("that address is not a Mantella voice mirror")
     snonce = hello[1].decode()
     cnonce = secrets.token_hex(16)
-    sock.sendall(f"{cnonce} {mac(secret, "c", snonce, cnonce)}\n".encode())
+    sock.sendall(f"{cnonce} {mac(secret, 'c', snonce, cnonce)}\n".encode())
     reply = read_line(sock).decode("ascii", "replace").split()
     if reply[:1] == ["DENIED"]:
         raise WrongPassword("the other PC refused the password")
@@ -655,10 +656,21 @@ class Relay:
         for name, data in (self.watcher.snapshot() if self.watcher else {}).items():
             c.q.put(file_frame(name, data))
 
+    def _note_peer(self, voices: bool | None) -> None:
+        """For the launcher: can the other PC's player start AI conversations? None: not known (an older version never says)."""
+        try:
+            if voices is None:
+                PEER_STATE.unlink(missing_ok=True)
+            else:
+                save_state({"voices": voices}, PEER_STATE)
+        except OSError:
+            pass
+
     def talk(self, c: Peer, greet: bool) -> None:
         """One connection, until it drops (always ends with an exception)."""
         with self.lock:
             self.peers.append(c)
+        self._note_peer(None)
         if greet:
             self._greet(c)
         threading.Thread(target=c.send_loop, daemon=True).start()
@@ -675,14 +687,19 @@ class Relay:
                     if not c.ready:
                         c.ready = True
                         self._greet(c)
+                    self._note_peer(bool(head.get("voices")))
                     if not head.get("voices"):
-                        log("the other PC isn't set up to run Mantella: only this PC's player can start AI conversations")
+                        log("the other PC isn't set up to run Mantella: only this PC's player can start AI conversations" if self.own_voices else
+                            "neither PC is set up to run Mantella, so nobody can start AI conversations yet: see Set up AI voices in the Skyrim Co-op window")
                 elif kind == "file":
                     self._take(c, head)
         finally:
             c.close()
             with self.lock:
                 self.peers.remove(c)
+                last = not self.peers
+            if last:
+                self._note_peer(None)
 
     def _take(self, c: Peer, head: dict) -> None:
         name, size = head.get("name"), int(head.get("size", -1))
@@ -1152,7 +1169,7 @@ def update_mantella() -> None:
     """Settings that a project update changed reach a PC that is already set up. Never a reason to stop the game.
 
     config.ini is outside the project folder, one for the whole PC. A second copy of the project (a test, a worktree) must
-    leave it and the model alone: only setup-host makes them belong to another folder."""
+    leave it and the model alone: only setup-host, or moving the whole folder, makes them belong to another one."""
     if not settings_are_ours():
         theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder")
         print(f"Mantella's settings belong to another folder ({theirs or 'none'}) and stay as they are. setup-host changes that.")
@@ -1303,9 +1320,18 @@ def same(a: str | None, b: str | None) -> bool:
 
 
 def settings_are_ours() -> bool:
-    """config.ini is one for the whole PC: does it belong to this copy of the project?"""
-    theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder", "")
-    return os.path.normcase(os.path.normpath(theirs)) == os.path.normcase(os.path.normpath(MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"]))
+    """config.ini is one for the whole PC: does it belong to this copy of the project? Also when the copy was moved since it
+    wrote them: the folder they name is the one it noted then (its notes moved along), and nothing is there any more."""
+    def folder(settings: dict) -> str:
+        return os.path.normcase(os.path.normpath(settings.get("Game", {}).get("skyrim_mod_folder", "")))
+    theirs = folder(read_mantella_config())
+    return theirs == folder(MANTELLA_SETTINGS) or (theirs == folder(load_state(SETTINGS_STATE)) != folder({}) and not os.path.exists(theirs))
+
+
+def settings_are_own() -> bool:
+    """Is config.ini that of a Mantella outside the co-op? Any copy of the project writes the name of its own model."""
+    now = read_mantella_config()
+    return bool(now) and now.get("LLM", {}).get("model") != OLLAMA_MODEL and not settings_are_ours()
 
 
 def patch_ini(text: str, settings: dict[str, dict[str, str]]) -> str:
@@ -1355,12 +1381,15 @@ def ollama_models() -> dict[str, dict]:
     return {m["name"]: m for m in ollama_request("/api/tags", timeout=10).get("models", [])}
 
 
-def pull_base_model() -> bool:
-    """Download the base model through Ollama's API: the ollama command may not be on PATH right after its install."""
+def pull_base_model(progress: bool = False) -> bool:
+    """Download the base model through Ollama's API: the ollama command may not be on PATH right after its install.
+
+    progress: for tools/voices-setup.ps1, "@pull <bytes here> <bytes in all>" twice a second instead of every 10%."""
     print(f"Downloading {OLLAMA_BASE_MODEL} (6.6 GB) through Ollama ...")
     req = urllib.request.Request(OLLAMA + "/api/pull", data=json.dumps({"model": OLLAMA_BASE_MODEL}).encode(),
                                  headers={"Content-Type": "application/json"})
-    shown = -10
+    shown, told = -10, 0.0
+    why = "Ollama closed the connection"   # Ollama was closed, or crashed: its answer just ends, maybe in the middle of a line
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             for raw in r:
@@ -1369,13 +1398,20 @@ def pull_base_model() -> bool:
                     print(f"Ollama could not download it: {msg['error']}")
                     return False
                 total, now = msg.get("total") or 0, msg.get("completed") or 0
-                if total > 1e9 and 100 * now / total >= shown + 10:
+                if progress:
+                    if total > 1e9 and (now >= total or time.monotonic() - told >= 0.5):
+                        told = time.monotonic()
+                        print(f"@pull {now} {total}", flush=True)
+                elif total > 1e9 and 100 * now / total >= shown + 10:
                     shown = int(100 * now / total)
                     print(f"  {shown}%", flush=True)
                 if msg.get("status") == "success":
                     return True
-    except (OSError, ValueError) as e:
-        print(f"The download stopped: {e}. Run setup-host --pull again: it continues where it stopped.")
+    except (ConnectionError, ValueError, http.client.HTTPException):
+        pass
+    except OSError as e:
+        why = e
+    print(f"The download stopped: {why}. Run setup-host --pull again: it continues where it stopped.")
     return False
 
 
@@ -1440,8 +1476,8 @@ def write_mantella_settings(everything: bool) -> list[str]:
     if new:
         p.parent.mkdir(parents=True, exist_ok=True)
         if text:
-            first = p.with_name("config.ini.before-coop")   # as it was before the first setup-host; the other: before the last change
-            (first if everything and not first.exists() else p.with_name("config.ini.before-update")).write_bytes(p.read_bytes())
+            # the person's own file, from a Mantella outside the co-op, or our own before its last change
+            p.with_name("config.ini.before-coop" if settings_are_own() else "config.ini.before-update").write_bytes(p.read_bytes())
         p.write_text(patch_ini(text, new), encoding="utf-8", newline="")
     people = mantella_user_folder() / "data" / "Skyrim" / "character_overrides" / CHARACTER_FILE
     is_ = people.read_text(encoding="utf-8", errors="replace") if people.exists() else None
@@ -1459,7 +1495,7 @@ def text_id(text: str) -> str:
     return "sha256 " + hashlib.sha256(text.encode()).hexdigest()
 
 
-def ensure_ollama_model(pull: bool = False) -> bool:
+def ensure_ollama_model(pull: bool = False, progress: bool = False) -> bool:
     try:
         models = ollama_models()
     except (OSError, ValueError) as e:
@@ -1473,7 +1509,7 @@ def ensure_ollama_model(pull: bool = False) -> bool:
         if not pull:
             print(f"Ollama has no {OLLAMA_BASE_MODEL}. Run setup-host --pull (a 6.6 GB download).")
             return False
-        if not pull_base_model():
+        if not pull_base_model(progress):
             return False
     try:
         ollama_request("/api/create", {"model": OLLAMA_MODEL, "from": OLLAMA_BASE_MODEL,
@@ -1485,19 +1521,54 @@ def ensure_ollama_model(pull: bool = False) -> bool:
     return True
 
 
+def runs_voices_now() -> None:
+    save_state({"ready": True}, VOICES_STATE)   # the launchers read this: hosting here now includes the voices
+
+
 def cmd_setup_host(a) -> int:
-    ok = ensure_ollama_model(a.pull)
+    if not ensure_ollama_model(a.pull, a.progress):
+        return 1   # and config.ini stays as it is: it may be the one of a Mantella that this person uses in another Skyrim
     changed = write_mantella_settings(everything=True)
     print(f"Mantella config {'written' if changed else 'already set'}: {mantella_config_path()}")
-    if ok:
-        save_state({"ready": True}, VOICES_STATE)   # the launchers read this: hosting here now includes the voices
+    if a.untested:
+        print("Next: check --reply --ready")
+    else:
+        runs_voices_now()
         print("This PC can run the AI voices.")
-    return 0 if ok else 1
+    return 0
+
+
+def cmd_whose(a) -> int:
+    print("own" if settings_are_own() else "coop" if read_mantella_config() else "none")
+    return 0
+
+
+def running_model(model: str) -> dict:
+    return next((m for m in ollama_request("/api/ps", timeout=10).get("models", []) if m["name"].split(":")[0] == model.split(":")[0]), {})
+
+
+def gpu_share(run: dict) -> float:
+    return 100 * run.get("size_vram", 0) / run["size"] if run.get("size") else 0
+
+
+UNLOAD_WAIT = 15
+
+
+def unload_partial(model: str) -> None:
+    """Ollama keeps a model the way it once loaded it. One that didn't fit then would stay partly on the CPU, however much
+    graphics memory has become free since."""
+    run = running_model(model)
+    if run and gpu_share(run) <= 99:
+        ollama_request("/api/generate", {"model": model, "keep_alive": 0}, timeout=30)
+        end = time.monotonic() + UNLOAD_WAIT
+        while running_model(model) and time.monotonic() < end:
+            time.sleep(0.5)
 
 
 def reply_test(model: str) -> tuple[bool, str]:
     """Load the model and time one short answer, as Mantella asks for it. The first one after a load is the slow one."""
     try:
+        unload_partial(model)
         warm_up(model)
         t0 = time.time()
         out = ollama_request("/v1/chat/completions", {
@@ -1505,10 +1576,13 @@ def reply_test(model: str) -> tuple[bool, str]:
             "messages": [{"role": "user", "content": "You are an innkeeper in Skyrim. Greet a traveler in one short sentence."}]})
         took = time.time() - t0
         said = out["choices"][0]["message"]["content"].strip()
-        run = next((m for m in ollama_request("/api/ps").get("models", []) if m["name"].split(":")[0] == model.split(":")[0]), {})
+        run = running_model(model)
     except (OSError, ValueError, KeyError, IndexError) as e:
         return False, f"the model did not answer: {e}"
-    share = 100 * run.get("size_vram", 0) / run["size"] if run.get("size") else 0
+    share = gpu_share(run)
+    if share <= 99:   # too slow to be of use: the game gets the memory back at once, not after ten minutes
+        with contextlib.suppress(OSError, ValueError):
+            ollama_request("/api/generate", {"model": model, "keep_alive": 0}, timeout=30)
     text = f"answered in {took:.1f} s, {share:.0f}% on the GPU, {run.get('size_vram', 0) / 1e9:.1f} GB of graphics memory: {said[:120]!r}"
     return bool(said) and share > 99, text
 
@@ -1554,7 +1628,7 @@ def cmd_check(a) -> int:
             if model.split(":")[0] == OLLAMA_MODEL and want.isdigit() and (have := model_context()) and have != int(want):
                 said = f"the model has room for {have} tokens and Mantella counts on {want}: start the game once while Ollama runs, or run setup-host"
                 bad(said) if have < int(want) else print(f"  note    {said}")
-            if a.reply:
+            if a.reply or a.ready:
                 good, said = reply_test(model)
                 print(f"  ok      {said}") if good else bad(said)
         else:
@@ -1578,6 +1652,8 @@ def cmd_check(a) -> int:
                 print(f"  ok      {need} enabled in Coop")
             else:
                 bad(f"{need} is not enabled in the Coop profile")
+    if a.ready and not problems:
+        runs_voices_now()
     print("all good" if not problems else f"{problems} problem(s)")
     return 0 if not problems else 1
 
@@ -1589,9 +1665,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("setup-host", help="set this PC up to run voices: Mantella's config.ini and the Ollama model")
     s.add_argument("--pull", action="store_true", help=f"download {OLLAMA_BASE_MODEL} (6.6 GB) if Ollama doesn't have it")
+    s.add_argument("--progress", action="store_true", help="with --pull: say all the time how far the download is (for tools/voices-setup.ps1)")
+    s.add_argument("--untested", action="store_true", help="don't let this PC run voices yet: check --reply --ready does, once an answer was good")
     s.set_defaults(fn=cmd_setup_host)
+    s = sub.add_parser("whose", help="whose settings are in Mantella's config.ini: none, coop, or own (of a Mantella outside the co-op; setup-host replaces them)")
+    s.set_defaults(fn=cmd_whose)
     s = sub.add_parser("check", help="check Mantella, Ollama and the profile on this PC")
     s.add_argument("--reply", action="store_true", help="also load the model, time one answer and see that it fits the GPU")
+    s.add_argument("--ready", action="store_true", help="like --reply, and when all is good, this PC runs voices from now on (after setup-host --untested)")
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("host", help="on the PC that runs the game server: share voice lines with the other PC")
     s.add_argument("--port", type=int, default=PORT)

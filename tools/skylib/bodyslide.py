@@ -7,6 +7,7 @@ both with RaceMenu .tri morphs (needed by MorphSync Together).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ BUILDS = [
 ]
 TOOL_MOD = "BodySlide and Outfit Studio"
 OUTPUT_MOD = "BodySlide Output"
+START_WAIT, GONE_WAIT, BUILD_WAIT = 300, 60, 900     # seconds: until Mod Organizer has started the build, after it has ended, for the whole build
 
 
 def _enabled_mods(profile_dir: Path) -> list[str]:
@@ -128,16 +130,24 @@ def run(inst, work: Path, log=print) -> tuple[int, str]:
         lines.append(f'echo {b["group"]} exit %errorlevel% >> "{runlog}"')
     bat = work / "run_bodyslide.bat"
     bat.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
-    mo = inst.root / "ModOrganizer.exe"
-    subprocess.run([str(mo), "-p", inst.profile, "run", "-a", f'/c "{bat}"', r"C:\Windows\System32\cmd.exe"], check=False)
-    deadline = time.time() + 900
-    while time.time() < deadline:
+    runlog.unlink(missing_ok=True)      # the one of an earlier run would look like a finished build
+    # Not waited for: when Mod Organizer can't start the build, it shows a message and stays until somebody closes that
+    mo = subprocess.Popen([str(inst.root / "ModOrganizer.exe"), "-p", inst.profile, "run", "-a", f'/c "{bat}"', r"C:\Windows\System32\cmd.exe"])
+    begin, gone = time.time(), None
+    while True:
         txt = runlog.read_text(encoding="utf-8", errors="replace") if runlog.exists() else ""
         if all(f'{b["group"]} exit' in txt for b in BUILDS):
             break
-        time.sleep(3)
-    else:
-        raise RuntimeError("BodySlide did not finish within 15 minutes (a dialog may be open)")
+        now = time.time()
+        if gone is None and mo.poll() is not None:
+            gone = now                  # it may have handed the build to a Mod Organizer that was open already
+        if not txt and (now - begin > START_WAIT or gone and now - gone > GONE_WAIT):
+            raise RuntimeError("Mod Organizer did not start BodySlide")
+        if now - begin > BUILD_WAIT:
+            raise RuntimeError(f"BodySlide did not finish within {BUILD_WAIT // 60} minutes")
+        time.sleep(min(3, GONE_WAIT / 4))
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        mo.wait(GONE_WAIT)              # it writes the mod list when it ends, and skymod build changes that list next
     if stamp_text is not None:
         stamp.write_text(stamp_text, encoding="utf-8")  # config edits are generated, not host edits to ship
     (out / "meta.ini").write_text("[General]\nmodid=0\nversion=generated\ncomments=skymod bodyslide (regenerate on every PC)\n", encoding="utf-8")

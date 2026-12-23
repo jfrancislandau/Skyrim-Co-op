@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261223-0651-8dfa564d9e02",
+  "kit_id": "20261223-1447-8dfa564d9e02",
   "host_fingerprint": "8dfa564d9e02",
-  "built": "2026-12-23T06:51:18",
-  "notes": "New: a window at the top right shows your spell keys (press Home in the magic menu to arrange it), the other player's quests are in the F2 panel and can stay on screen, and both of you can loot every body. AI NPCs answer more sensibly and in fewer words, only talk when you are near, stay in group talks, and no longer hang or keep the microphone open. Fixed: missing health bars after Helgen, a crash of the spell window, and several setup problems on a new PC.",
+  "built": "2026-12-23T14:47:23",
+  "notes": "New: one setup file for anyone. It checks the PC first, installs into a folder of its own, fetches more files by itself, never touches your own Mod Organizer or Mantella, and can set up the AI voices with one button. The guide is written for people who have never modded a game. Fixed: AI NPCs end the talk when you say goodbye even if the name is misheard, and saying bye to each other no longer ends it. Hosting looks your internet address up again before an invite is copied.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
