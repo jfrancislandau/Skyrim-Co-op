@@ -46,7 +46,8 @@
     "mod": 17230,
     "file": 725753,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/17230?tab=files&file_id=725753"
-   }
+   },
+   "github_url": "https://github.com/aers/EngineFixesSkyrim64/releases/download/7.0.20/EngineFixes.FOMOD.Installer.7z"
   },
   {
    "archive": "Engine Fixes - SKSE64 Preloader-17230-7-1771936758.7z",
@@ -72,7 +73,8 @@
     "mod": 51073,
     "file": 839485,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/51073?tab=files&file_id=839485"
-   }
+   },
+   "github_url": "https://github.com/powerof3/po3-Tweaks/releases/download/v1.18.0/powerofthree.s.Tweaks.FOMOD.Installer.7z"
   },
   {
    "archive": "Papyrus Extender 22854 6.5.2 2026-09-05T12-53Z Sx9oEwOl7.7z",
@@ -85,7 +87,8 @@
     "mod": 22854,
     "file": 800720,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/22854?tab=files&file_id=800720"
-   }
+   },
+   "github_url": "https://github.com/powerof3/PapyrusExtenderSSE/releases/download/v6.5.2/powerofthree.s.Papyrus.Extender.FOMOD.Installer.7z"
   },
   {
    "archive": "PapyrusUtil AE SE - Scripting Utility Functions-13048-4-6-1705639805.zip",
@@ -111,7 +114,8 @@
     "mod": 16495,
     "file": 813180,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/16495?tab=files&file_id=813180"
-   }
+   },
+   "github_url": "https://github.com/ryobg/JContainers/releases/download/v4.3.3/JContainers64-v4.3.3.0.7z"
   },
   {
    "archive": "ConsoleUtil Extended 133569 1.1.1 2026-09-17T18-07Z 4t2yDcWez.7z",
@@ -137,7 +141,8 @@
     "mod": 36869,
     "file": 795621,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/36869?tab=files&file_id=795621"
-   }
+   },
+   "github_url": "https://github.com/powerof3/Spell-Perk-Item-Distributor/releases/download/7.3.3/po3_SpellPerkItemDistributor-7.3.3.7z"
   },
   {
    "archive": "Keyword Item Distributor (SE AE) 55728 4.1.0 2026-08-25T01-04Z 587RqTfrf.7z",
@@ -150,7 +155,8 @@
     "mod": 55728,
     "file": 794743,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/55728?tab=files&file_id=794743"
-   }
+   },
+   "github_url": "https://github.com/powerof3/Keyword-Item-Distributor/releases/download/v4.1.0/Keyword.Item.Distributor.FOMOD.Installer.7z"
   },
   {
    "archive": "Base Object Swapper 60805 3.5.0 2026-08-25T12-33Z Ae46W7Fxr.7z",
@@ -163,7 +169,8 @@
     "mod": 60805,
     "file": 794962,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/60805?tab=files&file_id=794962"
-   }
+   },
+   "github_url": "https://github.com/powerof3/BaseObjectSwapper/releases/download/v3.5.0/Base.Object.Swapper.FOMOD.Installer.7z"
   },
   {
    "archive": "FormList Manipulator - FLM-74037-1-8-1-1727507011.zip",
@@ -202,7 +209,8 @@
     "mod": 53000,
     "file": 746161,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/53000?tab=files&file_id=746161"
-   }
+   },
+   "github_url": "https://github.com/Exit-9B/MCM-Helper/releases/download/v1.6.2/MCM.Helper-v1.6.2.7z"
   },
   {
    "archive": "UIExtensions v1-2-0-17561-1-2-0.7z",
@@ -241,7 +249,8 @@
     "mod": 59818,
     "file": 825684,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/59818?tab=files&file_id=825684"
-   }
+   },
+   "github_url": "https://github.com/alandtse/CrashLoggerSSE/releases/download/v1.27.0/CrashLogger_1.27.0.7z"
   },
   {
    "archive": "Skyrim PDBs 59818 2026.10.24 2026-10-24T08-56Z Ks18n0kP4.7z",
@@ -332,7 +341,8 @@
     "mod": 27859,
     "file": 810395,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/27859?tab=files&file_id=810395"
-   }
+   },
+   "github_url": "https://github.com/Vermunds/SkyrimSoulsRE/releases/download/3.2.0/SkyrimSoulsRE-3.2.0-1.6.1170.zip"
   },
   {
    "archive": "Inventory Lag Fix 199697 1.2.0 2026-11-22T11-10Z GkqKVnKaC.zip",
@@ -702,7 +712,8 @@
     "mod": 127557,
     "file": 833087,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/127557?tab=files&file_id=833087"
-   }
+   },
+   "github_url": "https://github.com/powerof3/LightPlacer/releases/download/v5.1.0/Light.Placer.FOMOD.Installer.7z"
   },
   {
    "archive": "Luma Utility 177961 2.1.0.0 2026-11-05T16-47Z izKcFkPTA.7z",
@@ -975,7 +986,8 @@
     "mod": 198,
     "file": 489053,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/198?tab=files&file_id=489053"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "RoughSpun Tunic and Prisoner Bloody Fix-198-2-0-3-1736604371.7z",
@@ -988,7 +1000,8 @@
     "mod": 198,
     "file": 582019,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/198?tab=files&file_id=582019"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "01a) HIMBO V5 - Core (Nevernude Body)-46311-5-8-1772908656.7z",
@@ -1001,7 +1014,8 @@
     "mod": 46311,
     "file": 728973,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/46311?tab=files&file_id=728973"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "02) HIMBO V5 - BG-DG-DB Refits-46311-5-8a-1773592661.7z",
@@ -1014,7 +1028,8 @@
     "mod": 46311,
     "file": 731729,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/46311?tab=files&file_id=731729"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "MorphSync Together 188240 0.4.2 2026-08-24T15-36Z tSBIcE09m.zip",
@@ -1092,7 +1107,8 @@
     "mod": 798,
     "file": 716396,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/798?tab=files&file_id=716396"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "03 - Skysight Skins PERFORMANCE - FOMOD Installer-6580-2-0-2-1748220446.rar",
@@ -1170,7 +1186,8 @@
     "mod": 21224,
     "file": 814665,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/21224?tab=files&file_id=814665"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "CBBE 3BA (3BBB)-30174-2-48-1740765899.zip",
@@ -1183,7 +1200,8 @@
     "mod": 30174,
     "file": 600100,
     "url": "https://www.nexusmods.com/skyrimspecialedition/mods/30174?tab=files&file_id=600100"
-   }
+   },
+   "adult": true
   },
   {
    "archive": "Animation Motion Revolution-50258-1-5-3-1664395662.rar",
@@ -1948,8 +1966,8 @@
    "enabled": true,
    "nexus": {
     "mod": 157537,
-    "file": 763688,
-    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/157537?tab=files&file_id=763688"
+    "file": 763900,
+    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/157537?tab=files&file_id=763900"
    }
   },
   {
@@ -1961,8 +1979,8 @@
    "enabled": true,
    "nexus": {
     "mod": 157537,
-    "file": 763900,
-    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/157537?tab=files&file_id=763900"
+    "file": 763688,
+    "url": "https://www.nexusmods.com/skyrimspecialedition/mods/157537?tab=files&file_id=763688"
    }
   },
   {

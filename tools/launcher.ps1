@@ -4,10 +4,11 @@ Opened by the "Skyrim Co-op" shortcut or Launcher.cmd (on the usual host's PC: "
 tools\host-launcher.ps1). There is one launcher at a time: opening it again brings back the one that is running (also
 when it sits by the clock as an icon). It looks and works the same on both PCs; only Update differs (below).
 
-  Play            starts the session the way it was last picked (the Server line says which), asking who hosts the
-                  first time: on the PC that hosts, the server if it isn't running, then the game; on the other PC, the
-                  game. Both: the AI voice relay, and Skyrim joins the picked server by itself after the save loads
-                  (SkyrimTogetherReborn\UI\coop-session.js, read by coop-autojoin.js in the game)
+  Play            starts the session the way it was last picked (the Server line says which): on the PC that hosts, the
+                  server if it isn't running, then the game; on the other PC, the game. Both: the AI voice relay, and
+                  Skyrim joins the picked server by itself after the save loads (SkyrimTogetherReborn\UI\coop-session.js,
+                  read by coop-autojoin.js in the game). The first time it asks who hosts, and opens Host this session
+                  or Join friend: the invite goes from one to the other
   Update          player 2's PC: opens the update window (tools\friend-setup-window.ps1 -Mode Update), which installs
                   anything new, then verifies; the launcher shows the result when that window closes. A kit without the
                   update window runs tools\update.ps1 in a console window instead.
@@ -17,6 +18,8 @@ when it sits by the clock as an icon). It looks and works the same on both PCs; 
                   .work\mantella_mirror.json for the next time
   AI voices       starts the voice relay (tools\mantella_mirror.py host or join) when its window was closed. Each PC
                   with the voices setup (mantella_mirror.py setup-host) runs its own Mantella, and both hear every line
+  Set up AI voices  only on a PC without that setup, next to its AI voices line: tools\voices-setup.ps1, a window that does
+                  it step by step (also there while a setup was started and not finished)
   Open folder     this folder
   Send logs       tools\friend-send-logs.ps1: a zip of the logs on the Desktop, passwords taken out, copied for Discord
 
@@ -57,6 +60,7 @@ $Mirror = Join-Path $Root 'tools\mantella_mirror.py'
 $ServerIni = Join-Path $Root 'Server\config\STServer.ini'
 $SessionFile = Join-Path $Work 'session.json'        # who hosts, as last picked: {mode: host | join}
 $HostResult = Join-Path $Work 'host-session.json'    # what tools\friend-host.ps1 -Start came to
+$HostInvite = Join-Path $Work 'host-invite.json'     # the last invite that Copy invite copied there: {address, router}
 $LocalSettings = Join-Path $Root 'MO2\mods\Local Settings (per player)'
 $SourcePrint = Join-Path $Work 'source-fingerprint.json'
 $AppId = 'SkyrimCoop.HostLauncher'   # on the usual host's shortcut too, so the window groups under the pinned button
@@ -65,7 +69,10 @@ $UpdatePs1 = Join-Path $Root 'tools\update.ps1'
 $SetupWindowPs1 = Join-Path $Root 'tools\friend-setup-window.ps1'
 $SendLogsPs1 = Join-Path $Root 'tools\friend-send-logs.ps1'
 $HostPs1 = Join-Path $Root 'tools\friend-host.ps1'
-$VoicesState = Join-Path $Work 'mantella_voices.json'   # written by mantella_mirror.py setup-host: this PC runs its own Mantella
+$VoicesState = Join-Path $Work 'mantella_voices.json'   # written by mantella_mirror.py (setup-host, check --ready): this PC runs its own Mantella
+$VoicesSetupPs1 = Join-Path $Root 'tools\voices-setup.ps1'
+$VoicesSetupState = Join-Path $Work 'voices-setup.json'   # written by voices-setup.ps1: {done, cannot}
+$PeerState = Join-Path $Work 'mantella_peer.json'       # written by the voice relay while it is connected: {voices}, does the other PC run one too?
 $OllamaApp = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
 $ServerExe = Join-Path $Root 'Server\SkyrimTogetherServer.exe'
 $Skymod = Join-Path $Root 'tools\skymod.py'
@@ -172,7 +179,7 @@ function Get-Python {
     return 'python'
 }
 
-$ui = @{ job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null; preparing = $false
+$ui = @{ voices = $null; job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null; preparing = $false
     available = $false; matches = $false; installed = $false; keepNote = $false; inTick = $false; tick = 0
     tray = $false; gameSeen = $false; gameStart = $null; launchedAt = $null; gameGone = 0; exiting = $false
     hosting = $false; trayText = $null; trayLevel = $null; seen = $null; relayRun = 0; availSeen = $null; balloon = $null; balloonZip = $null; promoteTries = 0 }
@@ -196,6 +203,27 @@ function Get-RelayKind($Relay) {
 # The server, when this PC hosts the session
 function Get-Server { return , @(Get-Process -Name SkyrimTogetherServer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ServerExe }) }
 function Test-RunsVoices { return $IsSource -or (Test-Path -LiteralPath $VoicesState) }
+# Was Set up AI voices started here and not finished? Then nobody knows yet whether the voices work.
+function Test-VoicesUnfinished {
+    $s = Read-Json $VoicesSetupState
+    return [bool]($s -and $s.done -eq $false)
+}
+# Offer Set up AI voices? Not where they are set up already (also by hand), but again while a setup isn't finished.
+function Test-OffersVoices {
+    if ($IsSource -or -not $ui.installed -or -not (Test-Path -LiteralPath $VoicesSetupPs1)) { return $false }
+    if (-not (Test-RunsVoices)) { return $true }
+    return Test-VoicesUnfinished
+}
+# Does the other PC run its own Mantella? $null: not known (an older version there never says, or they just connected)
+function Get-PeerVoices($Relays) {
+    try {
+        $at = (Get-Item -LiteralPath $PeerState).LastWriteTime
+        if (@($Relays | Where-Object { $_.CreationDate -gt $at }).Count -gt 0) { return $null }   # left by an earlier relay
+        $p = Read-Json $PeerState
+        if ($p -and $p.voices -is [bool]) { return $p.voices }
+    } catch {}
+    return $null
+}
 
 # ------------------------------------------------------------------ who hosts
 # 'host': this PC; 'join': the other player; '': not picked yet. A server running here settles it.
@@ -228,18 +256,25 @@ function Get-GamePickFile {
     if ($on) { return @{ file = $places[0]; other = $places[1] } }
     return @{ file = $places[1]; other = $places[0] }
 }
-# Tell the game which server to join (coop-autojoin.js takes each id once, so a server joined by hand later is kept)
-function Write-GamePick([string]$Server, [string]$Password, [bool]$Again) {
+# Tell the game which server to join (coop-autojoin.js takes each id once, so a server joined by hand later is kept).
+# $Follow: the other player leads the party. coop-autojoin.js notes once whether this PC's first server was its own, and
+# then this player leads for good. Two players who both hosted alone first would both be noted as leader, and the party
+# (with the quests) would go to whoever runs the server that day. The invite says when that is so (Read-Invite), and this
+# file, which the game loads before it connects, then takes the note back.
+function Write-GamePick([string]$Server, [string]$Password, [bool]$Again, [bool]$Follow) {
     $at = Get-GamePickFile
     $old = $null
     foreach ($f in $at.other, $at.file) {
         try { if ([IO.File]::ReadAllText($f) -match 'COOP_SESSION = (\{.*\});') { $old = $Matches[1] | ConvertFrom-Json } } catch {}
     }
+    $Follow = $Follow -or ($old -and $old.follow -and $old.host -eq $Server)   # joined again before the game ever read it
     if ($Again -or -not $old -or $old.host -ne $Server -or $old.password -ne $Password) {
-        $old = [ordered]@{ id = "$([datetime]::UtcNow.Ticks)"; host = $Server; port = $ServerPort; password = $Password }
+        $old = [ordered]@{ id = "$([datetime]::UtcNow.Ticks)"; host = $Server; port = $ServerPort; password = $Password; follow = $Follow }
     }
+    $js = "// Written by the Skyrim Co-op window: the server Skyrim joins by itself.`nwindow.COOP_SESSION = $($old | ConvertTo-Json -Compress);`n"
+    if ($Follow) { $js += "try { localStorage.setItem('coop-autojoin.leads', '0'); } catch (e) {}`n" }
     New-Item -ItemType Directory -Force (Split-Path -Parent $at.file) | Out-Null
-    [IO.File]::WriteAllText($at.file, "// Written by the Skyrim Co-op window: the server Skyrim joins by itself.`nwindow.COOP_SESSION = $($old | ConvertTo-Json -Compress);`n", $Utf8)
+    [IO.File]::WriteAllText($at.file, $js, $Utf8)
     if (Test-Path -LiteralPath $at.other) { Remove-Item -LiteralPath $at.other -Force }   # a leftover in overwrite would win
 }
 
@@ -325,12 +360,21 @@ function New-BoxLabel([int]$Y, [int]$H) {
 $lblMine = New-BoxLabel 24 22
 $lblServer = New-BoxLabel 48 22
 $lblVoice = New-BoxLabel 72 22
+$btnSetVoices = New-Object System.Windows.Forms.Button   # only where the voices aren't set up: Show-Session shows it
+$btnSetVoices.Location = Pt 408 71
+$btnSetVoices.Size = Sz 140 26
+$btnSetVoices.Text = 'Set up AI voices'
+$btnSetVoices.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$btnSetVoices.FlatStyle = [System.Windows.Forms.FlatStyle]::System
+$btnSetVoices.Visible = $false
+$box.Controls.Add($btnSetVoices)
 $lblNote = New-BoxLabel 98 38
 $lblNote.ForeColor = [System.Drawing.Color]::DimGray
 $lblNote.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
 $btnPlay = New-Button 20 236 270 56 'Play'
 $btnPlay.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 13)
+$form.ActiveControl = $btnPlay   # what Enter clicks: not the button in the status box
 $btnUpdate = New-Button 310 236 270 56 'Update'
 $btnUpdate.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 13)
 $btnHost = New-Button 20 304 270 34 'Host this session'
@@ -393,6 +437,9 @@ function Show-Mine {
 # A note the person should read (the result of an update, of a game session) stays until their next click
 function Set-Note([string]$Text) { if (-not $ui.keepNote) { $lblNote.Text = $Text } }
 
+# What an update brings, as the makers wrote it. Their text often starts with "New:" itself.
+function Get-News($Check) { return ([string]$Check.notes) -replace "^\s*(What's new|New)\s*:\s*", '' }
+
 function Show-Check {
     if ($IsSource) { Show-SourceCheck; return }
     $c = Read-Json (Join-Path $Work 'update-check.json')
@@ -402,11 +449,11 @@ function Show-Check {
     if (-not $c) { return }
     if ($c.error) { Set-Note ([string]$c.error); return }
     if (-not $ui.available) { Set-Note ('Checked for updates at ' + (Get-Date).ToString('h:mm tt')); return }
-    if ($c.notes) { Set-Note "What's new: $($c.notes)" } else { Set-Note ('Checked for updates at ' + (Get-Date).ToString('h:mm tt')) }
+    if ($c.notes) { Set-Note "What's new: $(Get-News $c)" } else { Set-Note ('Checked for updates at ' + (Get-Date).ToString('h:mm tt')) }
     # Published while you play: say so once per release (not for one that was already waiting when Skyrim started)
     if ($ui.tray -and $ui.availSeen -ne [string]$c.latest) {
         $ui.availSeen = [string]$c.latest
-        $what = ''; if ($c.notes) { $what = " What's new: $($c.notes)" }
+        $what = ''; if ($c.notes) { $what = " What's new: $(Get-News $c)" }
         Show-Balloon 'show' 'Skyrim Co-op: an update was published' ("When you finish playing, open the launcher and click Update (Skyrim Together may refuse to connect until you do).$what") 'Info' 15000
     }
 }
@@ -461,6 +508,11 @@ function Show-Session {
     $l = Get-Lines
     Set-Line $lblServer $l.server.text $l.server.level
     Set-Line $lblVoice $l.relay.text $l.relay.level
+    $offer = [bool](Test-OffersVoices)
+    $w = 536; if ($offer) { $w = 392 }
+    $lblVoice.Width = S $w
+    $btnSetVoices.Visible = $offer
+    $btnSetVoices.Enabled = -not $ui.proc   # an update may be changing Mantella right now
 }
 
 # ------------------------------------------------------------------ skymod steps around a game session
@@ -568,7 +620,7 @@ $btnUpdate.Add_Click({ Start-Update })
 # Before Play: a Mantella.exe left from an earlier game is closed (it would run without what an update changed), and
 # Mantella.exe is in place where the voices are set up (hidden elsewhere: it can't work there, and an update that
 # reinstalls Mantella brings it back). Then the voice relay for this session. One that faces the wrong way, or
-# runs an older mantella_mirror.py, is replaced. None of this may stop Play. Returns what the person should know, or nothing.
+# runs an older mantella_mirror.py or voices setup, is replaced. None of this may stop Play. Returns what the person should know, or nothing.
 function Initialize-Voice([string]$Mode) {
     if ($TestGameExe) { Write-AfterLog 'test: Mantella.exe and the voice relay left alone (-TestGameExe)'; return }
     $warn = $null
@@ -600,7 +652,8 @@ function Initialize-Voice([string]$Mode) {
         $warn = 'Mantella.exe is not ready on this PC (see .work\after-game.log).'
     }
     try {
-        $since = (Get-Item -LiteralPath $Mirror).LastWriteTime
+        # one from before the voices were set up here doesn't share this PC's lines yet
+        $since = @($Mirror, $VoicesState | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTime } | Sort-Object)[-1]
         $right = 0
         foreach ($r in (Get-Relay)) {
             if ((Get-RelayKind $r) -eq $Mode -and $r.CreationDate -ge $since) { $right++ }
@@ -695,25 +748,25 @@ function Select-Mode {
     $d = New-Object System.Windows.Forms.Form
     $d.Text = 'Who hosts this time?'
     $d.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
-    $d.ClientSize = Sz 420 176
+    $d.ClientSize = Sz 420 194
     $d.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false
     $d.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $d.Font = $font; $d.BackColor = $form.BackColor
     $t = New-Object System.Windows.Forms.Label
-    $t.Location = Pt 20 14; $t.Size = Sz 380 44
-    $t.Text = 'The server runs on one of your two PCs. Play remembers your answer; Host this session and Join friend change it.'
+    $t.Location = Pt 20 14; $t.Size = Sz 380 62
+    $t.Text = 'The server runs on one of your two PCs, so only one of you clicks This PC hosts. Play remembers your answer; Host this session and Join friend change it.'
     $d.Controls.Add($t)
     $i = 0
     foreach ($c in @(@('This PC hosts', 'Yes'), @('My friend hosts', 'No'))) {
         $b = New-Object System.Windows.Forms.Button
-        $b.Location = Pt (20 + 195 * $i) 70; $b.Size = Sz 185 48
+        $b.Location = Pt (20 + 195 * $i) 88; $b.Size = Sz 185 48
         $b.Text = $c[0]; $b.DialogResult = [System.Windows.Forms.DialogResult]$c[1]
         $b.FlatStyle = [System.Windows.Forms.FlatStyle]::System
         $d.Controls.Add($b); $i++
     }
     $b = New-Object System.Windows.Forms.Button
-    $b.Location = Pt 300 132; $b.Size = Sz 100 30; $b.Text = 'Cancel'
+    $b.Location = Pt 300 150; $b.Size = Sz 100 30; $b.Text = 'Cancel'
     $b.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $b.FlatStyle = [System.Windows.Forms.FlatStyle]::System
     $d.Controls.Add($b); $d.CancelButton = $b
     $r = $d.ShowDialog($form)
@@ -726,7 +779,16 @@ function Select-Mode {
 function Invoke-Play {
     if (-not (Test-Ready)) { return }
     $mode = Get-Mode
-    if (-not $mode) { $mode = Select-Mode; if (-not $mode) { return } }
+    if (-not $mode) {
+        $mode = Select-Mode
+        if (-not $mode) { return }
+        if ($mode -eq 'host') {   # the first time the other player still needs the invite, and that window makes it
+            Open-Hosting
+            $lblNote.Text = 'In Host this session, click Start hosting and send the invite. Then click Play here.'
+            $ui.keepNote = $true
+            return
+        }
+    }
     if ($mode -eq 'host') { Start-HostJob $false; return }
     if (-not (Get-JoinTarget)) { Invoke-Join; return }
     Set-Mode 'join'
@@ -759,7 +821,18 @@ function Complete-HostJob {
         Update-Buttons
         [void][System.Windows.Forms.MessageBox]::Show($form, "The server did not start: $why", $Title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
         return
-    } elseif ($r.routerNote) {
+    }
+    $sent = Read-Json $HostInvite
+    if ($r.address -and $sent -and $sent.address -and $sent.address -ne $r.address) {
+        Open-Hosting
+        $lblNote.Text = 'Your internet address is new, so the old invite no longer works. In Host this session, click Copy invite and send it. Then click Play here.'
+        $ui.keepNote = $true
+        Update-Buttons
+        return
+    }
+    # Ports that were forwarded by hand: nothing can check them, and whoever copied the invite there has read about it
+    $known = $r.router -eq 'hand' -and $sent -and $sent.router -eq 'hand'
+    if ($r.routerNote -and -not $r.stale -and -not $known) {
         $what = "Your server runs, but the other player can't reach it yet."; if ($r.address) { $what = 'Your server runs, but the other player may not get through.' }
         $a = [System.Windows.Forms.MessageBox]::Show($form, "$what $($r.routerNote)`n`nStart the game anyway?", $Title, $yesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
         if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { $lblNote.Text = 'The server runs. Host this session shows the router problem.'; $ui.keepNote = $true; Update-Buttons; return }
@@ -768,17 +841,28 @@ function Complete-HostJob {
 }
 
 # Join friend: the invite their "Host this session" window copies, on one line:
-#   Skyrim Co-op invite  Address: 1.2.3.4:10578  Password: abcd-efgh-jkmn
+#   Skyrim Co-op invite  Address: 1.2.3.4:10578  Password: abcd-efgh-jkmn  Leader: the sender
+# The last part is only there when that PC never joined this one (friend-host.ps1, Get-Invite). follow: see Write-GamePick
 function Read-Invite([string]$Text) {
-    if ("$Text" -match 'Address:\s*([A-Za-z0-9.\-]+)(?::\d+)?\s+Password:\s*(\S+)') { return @{ host = $Matches[1]; password = $Matches[2] } }
-    return $null
+    if ("$Text" -notmatch 'Address:\s*([A-Za-z0-9.\-]+)(?::\d+)?\s+Password:\s*(\S+)') { return $null }
+    $inv = @{ host = $Matches[1]; password = $Matches[2] }
+    $inv.follow = $Text -match 'Leader:\s*the sender'
+    return $inv
 }
 function Invoke-Join {
     if (-not (Test-Ready)) { return }
     $saved = Get-JoinTarget
     $default = ''
     if ($saved) { $default = [string]$saved.host }
-    try { $clip = [System.Windows.Forms.Clipboard]::GetText(); if (Read-Invite $clip) { $default = $clip.Trim() } } catch {}
+    try {
+        $clip = [System.Windows.Forms.Clipboard]::GetText()
+        $found = Read-Invite $clip
+        if ($found -and $found.password -cne (Get-ServerPassword)) { $default = $clip.Trim() }   # not the one this PC made
+    } catch {}
+    if (-not $default) {   # an empty box would be a dead end
+        [void][System.Windows.Forms.MessageBox]::Show($form, "You need your friend's invite first.`n`nYour friend clicks Host this session, Start hosting and Copy invite, and sends it to you. Copy the whole invite, then click Join friend.", 'Join friend')
+        return
+    }
     Add-Type -AssemblyName Microsoft.VisualBasic
     $text = [Microsoft.VisualBasic.Interaction]::InputBox(
         "Paste the invite your friend copied from their Host this session window.`n`nSame server as last time? Leave the address as it is and click OK.", 'Join friend', $default).Trim()
@@ -803,7 +887,7 @@ function Invoke-Join {
     [IO.File]::WriteAllText($MirrorState, (@{ host = $inv.host; password = $inv.password } | ConvertTo-Json), $Utf8)   # the relay reads it too
     foreach ($p in (Get-Relay)) { try { Stop-Process -Id $p.ProcessId -Force } catch {} }   # one that is connected to another address
     Set-Mode 'join'
-    try { Write-GamePick $inv.host $inv.password $true } catch {}
+    try { Write-GamePick $inv.host $inv.password $true $inv.follow } catch {}
     Start-Game 'join'
 }
 $btnJoin.Add_Click({ Invoke-Join })
@@ -819,6 +903,22 @@ function Start-Voice {
     $lblNote.Text = 'AI voice relay started in its own window: leave it open while you play.'
 }
 $btnVoice.Add_Click({ Start-Voice })
+
+# Set up AI voices: its own window. It keeps itself to one per folder, so a second click brings it to the front.
+function Open-VoicesSetup {
+    $ui.keepNote = $false
+    try { [void][SkyCoopFriend.Win]::AllowSetForegroundWindow(-1) } catch {}
+    $p = [System.Diagnostics.Process]::Start((New-NoConsole $PsExe "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$VoicesSetupPs1`""))
+    if (-not $ui.voices) { $ui.voices = $p }
+}
+function Complete-VoicesSetup {
+    $ui.voices = $null
+    if (Test-OffersVoices) { return }   # closed before the end: the button stays
+    $lblNote.Text = 'The AI voices are set up on this PC. Click Play, then talk to an NPC.'
+    $ui.keepNote = $true
+    Show-Session
+}
+$btnSetVoices.Add_Click({ Open-VoicesSetup })
 
 # Host this session: its own window, with the steps, the server and the invite
 function Open-Hosting {
@@ -1023,16 +1123,27 @@ function Get-Lines {
     elseif ($l.mode -eq 'join') { $l.server = New-Line "Server: your friend hosts. Play joins them$(if ($ui.tray) { '' } else { ', as last time' })." 'info' }
     else { $l.server = New-Line 'Server: pick who hosts: Host this session or Join friend.' 'warn' }
 
-    $kinds = @((Get-Relay) | ForEach-Object { Get-RelayKind $_ })
+    $relays = Get-Relay
+    $kinds = @($relays | ForEach-Object { Get-RelayKind $_ })
     $l.relayRunning = $kinds.Count -gt 0
     $waiting = $kinds -contains 'host'   # the other PC connects to this one
     $port = $RelayPort; if (-not $waiting) { $port = Get-RelayPort }
     $l.connected = $l.relayRunning -and (Test-RelayConnected $port $waiting)
-    if ($l.connected -and (Test-RunsVoices)) { $l.relay = New-Line 'AI voices: connected. You both hear every AI NPC.' 'ok' }
-    elseif ($l.connected) { $l.relay = New-Line "AI voices: connected. Only your friend can start AI conversations." 'ok' }
+    $own = Test-RunsVoices
+    $open = (Test-OffersVoices) -and (Test-VoicesUnfinished)
+    $l.peer = $null; if ($l.connected) { $l.peer = Get-PeerVoices $relays }
+    $l.voices = ($own -and -not $open) -or $l.peer   # is there a PC that can start AI conversations, as far as known here?
+    if ($l.connected -and $own -and $open) { $l.relay = New-Line 'AI voices: connected, but the setup is not finished yet' 'info' }
+    elseif ($l.connected -and $own) { $l.relay = New-Line 'AI voices: connected. You both hear every AI NPC.' 'ok' }
+    elseif ($l.connected -and $l.peer) { $l.relay = New-Line "AI voices: connected. Only your friend can talk to NPCs." 'ok' }
+    elseif ($l.connected -and $l.peer -eq $false) { $l.relay = New-Line 'AI voices: not set up on either PC yet' 'info' }
+    elseif ($l.connected) { $l.relay = New-Line 'AI voices: connected, but not set up on this PC' 'ok' }
+    elseif ($waiting -and -not $own) { $l.relay = New-Line 'AI voices: waiting for the other player' 'info' }
     elseif ($waiting) { $l.relay = New-Line 'AI voices: ready, waiting for the other player' 'info' }
     elseif ($l.relayRunning) { $l.relay = New-Line "AI voices: not connected to your friend yet (it keeps trying)" 'warn' }
     elseif ($ui.tray -and $ui.gameSeen) { $l.relay = New-Line "AI voices: the relay is off, so you won't hear each other's NPCs" 'warn' }
+    elseif ($open) { $l.relay = New-Line 'AI voices: the setup is not finished yet' 'info' }
+    elseif (-not $own) { $l.relay = New-Line 'AI voices: not set up on this PC' 'info' }
     else { $l.relay = New-Line 'AI voices: start with Play' 'info' }
 
     $c = $ui.checkData
@@ -1042,6 +1153,15 @@ function Get-Lines {
     elseif ($c.available) { $l.host = New-Line 'Updates: one is out. Update after playing' 'warn' }
     else { $l.host = New-Line 'Updates: up to date' 'ok' }
     return $l
+}
+
+# What the notification says when the voice relay connects. It asks for the setup only where that can help.
+function Get-ConnectedText($L) {
+    if ($L.voices) { return 'The AI voices are connected: you both hear every AI NPC.' }
+    if ($L.peer -ne $false) { return "The AI voices are connected, but they aren't set up on this PC." }
+    $s = Read-Json $VoicesSetupState
+    if ($s -and $s.cannot) { return 'The AI voices are not set up on either PC, so NPCs talk as usual.' }
+    return 'The AI voices are not set up on either PC yet. When you finish playing, click Set up AI voices in the Skyrim Co-op window.'
 }
 
 function Update-Tray {
@@ -1075,7 +1195,7 @@ function Update-Tray {
         if ($ui.relayRun -ge 2) {   # the same twice in a row, so a blip says nothing
             $ui.seen.connected = $l.connected
             $ui.relayRun = 0
-            if ($l.connected) { Show-Balloon 'show' 'Skyrim Co-op' 'The AI voices are connected: you both hear every AI NPC.' 'Info' 8000 }
+            if ($l.connected) { Show-Balloon 'show' 'Skyrim Co-op' (Get-ConnectedText $l) 'Info' 8000 }
             else { Show-Balloon 'show' 'Skyrim Co-op' "The AI voice relay lost the other player. It keeps trying in its own window; until then you won't hear each other's NPCs." 'Warning' 10000 }
         }
     } else { $ui.relayRun = 0 }
@@ -1203,6 +1323,7 @@ $timer.Add_Tick({
         if ($ui.check -and $ui.check.HasExited) { $ui.check = $null; Show-Check; if ($ui.tray) { Update-Tray } }
         if ($ui.proc -and $ui.proc.HasExited) { Complete-Update }
         if ($ui.job -and $ui.job.HasExited) { Complete-HostJob }
+        if ($ui.voices -and $ui.voices.HasExited) { Complete-VoicesSetup }
         # Send logs: runs in tray mode too (the result is then a notification)
         if ($ui.logs -and $ui.logs.HasExited) { $ui.logs = $null; Show-SendLogs }
         Update-Game

@@ -3,8 +3,8 @@
 Mantella lets you talk to NPCs by voice and they answer with generated
 dialogue and generated voices. A PC with the voices set up runs its own: the
 language model on its graphics card through Ollama, and Mantella.exe, which makes
-the voices. The usual host's PC (RTX 4090) is set up. Player 2's can be too: see
-[Setting up the voices on player 2's PC](#setting-up-the-voices-on-player-2s-pc).
+the voices. The makers' PC (RTX 4090) is set up. For any other, see
+[Setting up the voices](#setting-up-the-voices).
 
 **Both players hear every NPC say the same thing**, with subtitles and lip sync,
 whoever is talking to it: the voice relay copies each new line to the other PC. A
@@ -39,7 +39,7 @@ server doesn't matter for this.
 Nothing extra to do: **Play** in the Skyrim Co-op window starts all of it, on both PCs.
 - Ollama, if this PC has the voices set up. Mantella.exe starts with the game, and the
   Skyrim Co-op window closes it after the game, once the NPC's memories are saved.
-- The voice relay (`tools\mantella_mirror.py`), in its own window: `host` on the PC that
+- The voice relay (`tools\mantella_mirror.py`), in its own black window: `host` on the PC that
   runs the server, where it waits on TCP 10579, and `join` on the other PC, where it
   connects with the address and password from the invite. Either can start first; it
   keeps trying. Leave the window open: it shows a line for every voice file it sends or
@@ -57,15 +57,15 @@ python -I tools\mantella_mirror.py join                          # later session
 **Ctrl+C** in the window stops it and frees the graphics memory. If the `host` window
 closes at once, the relay is already running, or port 10579 is taken.
 
-## Setting up the voices on player 2's PC
+## Setting up the voices
 
-It needs a 16 GB graphics card and a one-time setup, which `CLAUDE.md` in player 2's
-folder walks their Claude through ("Hosting from this PC"): Ollama, then
+It needs an NVIDIA graphics card with 16 GB and a one-time setup: the button **Set up AI
+voices** in the Skyrim Co-op window does it. By hand it is Ollama, then
 ```powershell
 python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, writes Mantella's config.ini
 python -I tools\mantella_mirror.py check --reply        # must end with "all good" and "100% on the GPU"
 ```
-From then on that player can talk to NPCs too, whoever hosts. Both PCs need this version
+From then on the player at that PC can talk to NPCs too, whoever hosts. Both PCs need this version
 of the relay: with an older one on either side, only the lines from the PC that hosts are shared.
 
 ## Talking to NPCs
@@ -126,7 +126,7 @@ of the relay: with an older one on either side, only the lines from the PC that 
   dialogue menu also need **General Subtitles** on in the game's settings.
 
 How it works: Mantella has no setting for this and never looks at the distance once a
-conversation runs. The **Co-op Mantella Range** mod (`tools\mantella_range.py`) looks once a
+conversation runs. The **Co-op Mantella Range** mod (made for this setup) looks once a
 second, and the Mantella spell goes through it first. Mantella.exe also gets a small fix
 (`modlist\patches\mantella`): it used to finish waiting for your words before it handled
 "end the conversation", and it never closed the mic.
@@ -203,7 +203,7 @@ Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when 
 
 ### Trying out a change
 
-In the host's project, `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
+Only on the makers' PC, and not in a release: `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
 jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
 the same rules, so two settings can be compared:
 ```powershell
@@ -274,7 +274,7 @@ inside Mantella's voice folder.
   started; `NOT on` means that a Mantella update changed that part. A line that takes over 5 seconds
   because the PC is very busy still gives the first message, but not every 16 lines. The same fix makes
   Mantella wait until Piper has closed a line's sound file. Without that, now and then a line was lost, and if it
-  was the last one of a reply, the NPC never answered again. To undo the fix, remove its line from
+  was the last one of a reply, the NPC never answered again. The makers can undo the fix: remove its line from
   the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
@@ -288,10 +288,12 @@ inside Mantella's voice folder.
   memory is full: lower the texture settings, or let the other PC host. **Send logs**
   includes how long each answer took.
 - **Crash when a conversation starts:** Mantella's page has crash reports
-  with Fuz Ro D'oh, which Alternate Perspective needs. Try a conversation in
-  the Solo profile first.
+  with Fuz Ro D'oh, which Alternate Perspective needs. Click **Send logs** and tell the
+  makers.
 
 ## What has been tested
+
+"The host" is the makers' PC here, and "the friend" the other one.
 
 - **Tested on the host without the game:** Mantella.exe in integrated mode,
   driven by a script that sends exactly the game's HTTP requests (an

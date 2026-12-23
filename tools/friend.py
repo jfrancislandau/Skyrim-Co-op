@@ -1,4 +1,4 @@
-"""friend - rebuild the host's co-op Skyrim setup on the second player's PC.
+"""friend - rebuild the makers' co-op Skyrim setup on your PC.
 
 Run from the kit folder (the one holding CLAUDE.md). Every command is safe to re-run.
 
@@ -7,26 +7,35 @@ Run from the kit folder (the one holding CLAUDE.md). Every command is safe to re
   python -I tools/friend.py mo2               # download + verify Mod Organizer 2.5.2
   python -I tools/friend.py stock-game        # build MO2/Stock Game from Steam + the two depots
   python -I tools/friend.py downloads [--json] [--all]   # archives still missing, with links
-  python -I tools/friend.py fetch-direct      # download the non-Nexus archives (GitHub)
-  python -I tools/friend.py adopt [--from DIR] [--copy|--link]   # pick up finished browser downloads
+  python -I tools/friend.py fetch-direct      # download what GitHub has (a few files are there and on Nexus)
+  python -I tools/friend.py adopt [--from DIR] [--copy|--link] [--json]   # pick up finished browser downloads
+  python -I tools/friend.py own-files --from DIR   # copy matching archives from a folder or stick of your own
+  python -I tools/friend.py pages --files N,N      # does Nexus still have these files? (JSON; needs no account)
   python -I tools/friend.py install [--previous DIR]   # MO2 config + profile + generated files + install every mod
-  python -I tools/friend.py prune [--previous DIR]     # delete mods/archives the host dropped from the list
-  python -I tools/friend.py verify [--full]   # checksums, Stock Game, mod check, fingerprint vs the host
+  python -I tools/friend.py prune [--previous DIR]     # delete mods/archives the makers dropped from the list
+  python -I tools/friend.py verify [--full]   # checksums, Stock Game, mod check, fingerprint vs the release
 
 Nothing here changes the Steam install. All output goes under this folder (MO2/, .work/).
-Updates: tools/update.ps1 (Update.cmd) fetches the host's latest kit and runs these steps in order.
+Updates: tools/update.ps1 (Update.cmd) fetches the makers' latest kit and runs these steps in order.
 """
+# "Host" in this code is the PC where the makers build the releases, as in host-fingerprint.json. In texts for people that is
+# "the makers": "the host" is the player whose PC runs the game server.
 from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -38,6 +47,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from skylib import build as bld  # noqa: E402
 from skylib import core  # noqa: E402
+from skylib import nexus as nx  # noqa: E402
+from skylib import pccheck  # noqa: E402
 from skylib import procs  # noqa: E402
 
 PROJECT = HERE.parent
@@ -60,14 +71,19 @@ MO2_FILES = {  # sha256 of the host's MO2 2.5.2 files
     "uibase.dll": "e2b468c7115dcb14a234a469551d8fdd68063d4901b132d7608c1c2a07867503",
     "usvfs_x64.dll": "e2b766f418575021b9d350f384195ce6f23173169b37222cdef3d7fe5495f8b5",
 }
-DEPOTS = [  # Steam console: download_depot 489830 <depot> <manifest>
-    {"depot": 489832, "manifest": "8042843504692938467", "what": "Skyrim - Shaders.bsa 1.6.1170",
+DEPOTS = [  # Steam console: download_depot 489830 <depot> <manifest>. "bytes": Steam gives only whole depots
+    {"depot": 489832, "manifest": "8042843504692938467", "what": "Skyrim - Shaders.bsa 1.6.1170", "bytes": 8570000000,
      "files": {"Data/Skyrim - Shaders.bsa": (67308970, "4685203a8f115937e34fab3879c6b599734d8a913a698891866ed72385b5cfa5")}},
-    {"depot": 489833, "manifest": "1914580699073641964", "what": "SkyrimSE.exe 1.6.1170",
+    {"depot": 489833, "manifest": "1914580699073641964", "what": "SkyrimSE.exe 1.6.1170", "bytes": 40000000,
      "files": {"SkyrimSE.exe": (37157144, "c434208894f07f604b852f29b8edc3a58c4de63de783373733e72b2b73f33be9")}},
 ]
 DATA_1_7_104 = {"Data/Skyrim.esm": 249752131, "Data/Update.esm": 19121864, "Data/_ResourcePack.esl": 78483}
+GAME_VERSION = "1.7.104"  # what Steam has to have
 MIN_VCREDIST = (14, 40)
+MO2_SIZE = 150e6
+FREE_SPEED = 3e6, 1.5e6   # bytes a second that Nexus gives a free account in all, without and with an ad blocker
+PARTIAL = (".crdownload", ".part", ".partial", ".opdownload", ".tmp")   # a download that a browser hasn't finished
+ARCHIVES = (".7z", ".zip", ".rar")
 # SkyrimSE.exe needs these, and Windows itself doesn't bring them. The d3dx9_42.dll next to the game is the mod loader's,
 # which loads the real one.
 DIRECTX = ("X3DAudio1_7.dll", "XINPUT1_3.dll", "d3dx9_42.dll")
@@ -146,16 +162,33 @@ def lock_entries(include_optional=False) -> list[dict]:
     return [x for x in load_json(LOCK)["archives"] if include_optional or x["enabled"]]
 
 
-def downloads_folder() -> Path:
-    """The user's real Downloads folder (it can be moved to another drive)."""
+def direct_link(x: dict) -> str | None:
+    """Where a file comes from without anybody clicking: its author's GitHub page. Some of them are on Nexus too."""
+    return x.get("direct_url") or x.get("github_url")
+
+
+def gb(n: float) -> str:
+    return f"{n / 1e9:.0f} GB" if n >= 9.95e9 else f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{max(n, 1e6) / 1e6:.0f} MB"
+
+
+def disk_full(e: OSError) -> bool:
+    return e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112)
+
+
+def known_folder(guid: str) -> Path | None:
     try:
-        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le)
+        raw = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(guid).bytes_le)
         out = ctypes.c_wchar_p()
-        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) == 0:
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(raw), 0, None, ctypes.byref(out)) == 0:
             return Path(out.value)
     except Exception:
         pass
-    return Path.home() / "Downloads"
+    return None
+
+
+def downloads_folder() -> Path:
+    """The user's real Downloads folder (it can be moved to another drive)."""
+    return known_folder("374DE290-123F-4565-9164-39C4925E467B") or Path.home() / "Downloads"
 
 
 def steam_dir() -> Path | None:
@@ -223,19 +256,33 @@ def robocopy(src: Path, dst: Path, *extra: str) -> None:
         raise RuntimeError(f"robocopy {src} -> {dst} failed ({r.returncode}): {r.stdout[-500:]}")
 
 
-def download(url: str, dest: Path) -> None:
+def download(url: str, dest: Path, want_md5: str | None = None) -> None:
+    """`dest` appears only when it is complete, and is the right file if want_md5 is given."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "SkyrimCoopKit/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as fh:
-        total = int(r.headers.get("Content-Length") or 0)
-        done = 0
-        while chunk := r.read(1 << 20):
-            fh.write(chunk)
-            done += len(chunk)
-            if total and done % (16 << 20) < (1 << 20):
-                print(f"    {done / 1e6:.0f} / {total / 1e6:.0f} MB", flush=True)
-    part.replace(dest)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as fh:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := r.read(1 << 20):
+                fh.write(chunk)
+                done += len(chunk)
+                if total and done % (16 << 20) < (1 << 20):
+                    print(f"    {done / 1e6:.0f} / {total / 1e6:.0f} MB", flush=True)
+        if want_md5 and md5(part) != want_md5:
+            raise ValueError("checksum does not match the makers' file; deleted")
+        part.replace(dest)
+    except BaseException:
+        drop(part)
+        raise
+
+
+def drop(p: Path) -> None:
+    try:
+        p.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------- checks
@@ -252,6 +299,12 @@ def directx_setup(steam: Path | None) -> str:
         if exe.exists():
             return str(exe)
     return DIRECTX_PAGE
+
+
+def disk_need(game: Path | None) -> tuple[float, float]:
+    """(bytes this folder takes in all, with room to work; the bytes of it that are here already)."""
+    return ((tree_size(game) if game else 16e9) + sum(x["size"] for x in lock_entries()) * 3 + 5e9,
+            tree_size(STOCK) + tree_size(DL) + tree_size(MO2 / "mods"))
 
 
 def check_prereqs(have_stock_game: bool = False) -> list[tuple[str, bool, str]]:
@@ -281,7 +334,7 @@ def check_prereqs(have_stock_game: bool = False) -> list[tuple[str, bool, str]]:
         bad = [k for k, n in DATA_1_7_104.items() if not (game / k).exists() or (game / k).stat().st_size != n]
         out.append(("Skyrim Special Edition data 1.7.104", not bad,
                     str(game) if not bad else f"{game}: {bad} are not the 1.7.104 files. Let Steam finish updating; "
-                    "if Steam has a newer version than 1.7.104, tell the host"))
+                    "if Steam has a newer version than 1.7.104, tell the makers"))
         en = (game / "Data" / "Skyrim - Voices_en0.bsa").exists()
         out.append(("Skyrim game language English", en,
                     "ok" if en else "Steam > Skyrim > Properties > Language: English, then let it download"))
@@ -292,11 +345,10 @@ def check_prereqs(have_stock_game: bool = False) -> list[tuple[str, bool, str]]:
                 str(PROJECT) if not (bad_place or too_long) else
                 f"{PROJECT}: move this folder {'out of OneDrive/Program Files' if bad_place else 'to a shorter path'} "
                 "before building anything, e.g. C:\\Games\\SkyrimCoop"))
-    need = (tree_size(game) if game else 16e9) + sum(x["size"] for x in lock_entries()) * 3 + 5e9
+    need, here = disk_need(game)
     have = need_more = 0
     try:
-        free = shutil.disk_usage(PROJECT).free
-        have = free + tree_size(STOCK) + tree_size(DL) + tree_size(MO2 / "mods")
+        have = shutil.disk_usage(PROJECT).free + here
         need_more = need - have
     except OSError:
         pass
@@ -374,7 +426,7 @@ def check_stock_game() -> tuple[bool, str]:
     info = kit_info()
     diff = stock_differences(info, skip_root_files=state().get("installed_kit") is None)
     if diff and not only_root_files(diff, info):  # root files alone are put back by `install`
-        return False, f"{len(diff)} difference(s) from the host's Stock Game: " + \
+        return False, f"{len(diff)} difference(s) from the makers' Stock Game: " + \
             ", ".join(f"{k} {p}" for k, p in diff[:8])
     return True, "ok"
 
@@ -399,6 +451,222 @@ def missing_downloads(include_optional=False) -> list[dict]:
         if not p.exists() or p.stat().st_size != x["size"]:
             out.append(x)
     return out
+
+
+# --------------------------------------------------------------------------- the first page: this PC, and what is coming
+def is_new_pc() -> bool:
+    """Nothing was ever installed here. Only then the setup starts with a look at the PC."""
+    mods = MO2 / "mods"
+    return not state().get("installed_kit") and \
+        not (mods.is_dir() and any((d / ".skymod-stamp").exists() for d in mods.iterdir()))
+
+
+def drive_of(p: Path) -> tuple[int, str]:
+    """(which drive it is, its name for people) of a folder that may not be there yet."""
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p.stat().st_dev, f"drive {p.drive[0].upper()}" if re.fullmatch("[A-Za-z]:", p.drive) else str(p)
+
+
+def free_space(p: Path) -> int:
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return shutil.disk_usage(p).free
+
+
+def steam_parts_left(steam: Path | None) -> float:
+    """Bytes that Steam still has to download for the two old parts of the game (DEPOTS)."""
+    left = 0
+    for d in DEPOTS:
+        base = steam / "steamapps" / "content" / f"app_{APP}" / f"depot_{d['depot']}" if steam else None
+        if not base or any(not (base / rel).exists() or (base / rel).stat().st_size != size for rel, (size, _) in d["files"].items()):
+            left += max(0, d.get("bytes", 0) - (tree_size(base) if base else 0))
+    return left
+
+
+def other_folder_possible() -> bool:
+    """Nothing was started here yet. Then SkyrimCoop-Setup.cmd (tools/setup.ps1, Test-Started) asks for the folder again."""
+    s = load_json(WORK / "update-state.json", {})
+    return not MO2.exists() and not s.get("started") and not s.get("verified_release")
+
+
+def folder_check() -> tuple[str, str, bool]:
+    """(state, text, stop) for the folder that everything goes to."""
+    root = str(PROJECT).lower()
+    inside = lambda d: bool(d) and (root + "\\").startswith(str(d).lower().rstrip("\\") + "\\")
+    where = None
+    if "onedrive" in root or any(inside(os.environ.get(v)) for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")):
+        where = "is in OneDrive, which would upload all of it"
+    elif "program files" in root:
+        where = "is in Program Files, where Windows doesn't let the setup write"
+    elif len(root) > 60:  # as in check_prereqs
+        where = "has a very long path, and Windows can't open the longest file names in it"
+    if where:
+        do = ("Click Stop for now, start SkyrimCoop-Setup.cmd again and choose a short one, for example C:\\Games\\SkyrimCoop."
+              if other_folder_possible() else "Click Stop for now and close this window. Then move the folder, for example to "
+              "C:\\Games\\SkyrimCoop, and start the SkyrimCoop-Setup.cmd that is in it.")
+        return "todo", f"{PROJECT} {where}. {do}", True
+    for guid, name in (("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "on your Desktop"), ("FDD39AD0-238F-46AF-ADB4-6C85480369C7", "in Documents")):
+        if inside(known_folder(guid)):
+            return "info", f"{PROJECT} is {name}. That works, but OneDrive and other backups often copy that place, and this gets big.", False
+    return "ok", str(PROJECT), False
+
+
+def skyrim_check(steam: Path | None, game: Path | None) -> tuple[str, str, bool, dict | None]:
+    if not steam:
+        return "todo", "Install Steam and sign in to it.", True, {"label": "Get Steam", "url": "https://store.steampowered.com/about/"}
+    if not game:
+        return "todo", ("Install Skyrim Special Edition in Steam (16 GB) and let it finish. The normal game is enough: the paid "
+                        "Anniversary upgrade isn't needed."), True, {"label": "Install Skyrim in Steam", "url": f"steam://install/{APP}"}
+    if all((game / k).exists() and (game / k).stat().st_size == n for k, n in DATA_1_7_104.items()):
+        return "ok", f"Special Edition {GAME_VERSION}, from Steam", False, None
+    version = re.sub(r"\.0$", "", pccheck.program_version(game / "SkyrimSE.exe") or "")
+    number = lambda v: [int(n) for n in re.findall(r"\d+", v)]
+    if number(version) > number(GAME_VERSION):
+        return "todo", f"Steam has version {version} now, and this setup is made for {GAME_VERSION}. You can't change that here: please tell the makers.", True, None
+    older = bool(version) and version != GAME_VERSION
+    # Some people keep an older game on purpose, for mods of their own
+    theirs = " This updates your normal Skyrim too. If you use your own mods there, they may need an update afterwards." if older else ""
+    steam_is = pccheck.steam_state(game.parent.parent / f"appmanifest_{APP}.acf")
+    if steam_is == "playing":
+        return "todo", "Skyrim is open. Please close it, then click Check again.", True, None
+    if steam_is == "busy":
+        return "todo", "Steam is still downloading or updating it. Open Downloads in Steam and let that finish, then click Check again.", True, None
+    if steam_is == "waiting":
+        return "todo", ("Steam has an update for Skyrim waiting. In Steam, open Downloads and start it, let it finish, then click Check again."
+                        + theirs), True, None
+    now = f"It is version {version}, and this setup needs {GAME_VERSION}." if older else "Some of its files are not Steam's own."
+    return "todo", (f"{now} In Steam, right-click Skyrim > Properties > Installed Files > Verify integrity, let it finish, "
+                    f"then click Check again.{theirs}"), True, None
+
+
+def check_pc(have_stock_game: bool) -> list[dict]:
+    """What a new player should know before anything big starts: {"id", "name", "state", "text", "stop", "link"}. state: ok,
+    todo (please do this) or info (good to know); stop: the setup can't get to its end like this."""
+    out = []
+
+    def add(id_, name, state, text, stop=False, link=None):
+        out.append({"id": id_, "name": name, "state": state, "text": text, "stop": stop, "link": link})
+
+    w = pccheck.windows()
+    if w["version"] not in (10, 11) or w["arch"] == "x86":
+        add("windows", "Windows", "todo", "This setup needs a 64-bit Windows 10 or 11, and this PC has another one.", True)
+    elif w["arch"] == "arm64":
+        add("windows", "Windows", "info", "This PC has an ARM processor. The game and its mods are made for Intel and AMD, and nobody has tried them here.")
+    else:
+        add("windows", "Windows", "ok", f"{w['version']}, 64-bit")
+
+    add("folder", "Folder", *folder_check())
+
+    steam = steam_dir()
+    game = skyrim_dir(steam)
+    need, here = disk_need(game)
+    parts = 0 if have_stock_game else steam_parts_left(steam)
+    steam_needs = parts + (16e9 if not game and not have_stock_game else 0)
+    mine, my_drive = drive_of(PROJECT)
+    theirs, steam_drive = drive_of(steam) if steam else (None, "")
+    shared = mine == theirs
+    for id_, drive, place, left in [("space", my_drive, PROJECT, max(0, need - here) + (steam_needs if shared else 0))] + \
+            ([("steam_space", steam_drive, steam, steam_needs)] if steam and not shared and steam_needs else []):
+        free = free_space(place)
+        what = "Steam" if id_ == "steam_space" else "The setup"
+        extra = f" ({gb(steam_needs)} of that for Steam)" if id_ == "space" and shared and steam_needs else ""
+        if free < left:
+            add(id_, f"Space on {drive}", "todo", f"{what} still needs about {gb(left)} there{extra}, and {gb(free)} are free. "
+                f"Please free about {gb(left - free)}." + (" Or click Stop for now, start SkyrimCoop-Setup.cmd again and choose a folder on "
+                                                           "another drive." if id_ == "space" and other_folder_possible() else ""), True)
+        else:
+            add(id_, f"Space on {drive}", "ok", f"{gb(free)} free, {gb(left)} needed{' by Steam' if id_ == 'steam_space' else ''}")
+
+    if have_stock_game:
+        add("skyrim", "Skyrim", "ok", "the private copy of the game is complete")
+    else:
+        state_, text, stop, link = skyrim_check(steam, game)
+        add("skyrim", "Skyrim" if steam else "Steam", state_, text, stop, link)
+        if game:
+            if (game / "Data" / "Skyrim - Voices_en0.bsa").exists():
+                add("language", "Game language", "ok", "English")
+            else:   # check_prereqs waits for it, and the list of game files has it: no other language gets through
+                now = pccheck.steam_language(game.parent.parent / f"appmanifest_{APP}.acf")
+                now = f"It is {now.capitalize()} now. " if now and now != "english" else ""
+                add("language", "Game language", "todo", f"{now}This setup needs the English game. In Steam, right-click Skyrim > Properties > "
+                    "Language: English, let it download, then click Check again.", True)
+
+    rule = pccheck.script_policy()
+    if rule in ("Restricted", "AllSigned"):
+        add("scripts", "Windows scripts", "todo", "A rule of the company or school that looks after this PC stops PowerShell scripts, and "
+            "this setup is made of them. Ask them, or use a PC of your own.")
+    else:
+        add("scripts", "Windows scripts", "ok", "allowed")
+
+    sac = pccheck.smart_app_control()
+    if sac == "on":
+        add("sac", "Smart App Control", "info", "It is on: Windows then blocks programs it doesn't know, and most mods are such programs, so the "
+            "setup or the game may not start. Keeping it on is your choice (Windows Security > App & browser control); once off, some PCs "
+            "can't turn it on again.")
+    elif sac == "trying":
+        add("sac", "Smart App Control", "info", "Windows is still trying it out on this PC and may turn it on by itself, which could block some of "
+            "the mods (Windows Security > App & browser control).")
+    elif sac:
+        add("sac", "Smart App Control", "ok", "off, so it blocks nothing here")
+
+    card = pccheck.graphics_card()
+    if card:
+        size = f" with {card[1] / 2 ** 30:.0f} GB of memory" if card[1] >= 2 ** 30 else ""
+        add("graphics", "Graphics card", "info", f"{card[0]}{size}. There is no fixed minimum; you can lower the graphics later.")
+    return out
+
+
+def hours(nexus_bytes: float) -> str:
+    fast, slow = (nexus_bytes / speed / 3600 for speed in FREE_SPEED)
+    if slow < 0.9:
+        return f"up to {max(1, math.ceil(slow * 6)) * 10} minutes"
+    low, high = max(1, round(fast)), math.ceil(slow)
+    return f"about {low} to {high} hours" if high > low else f"about {high} hour{'s' if high > 1 else ''}"
+
+
+def what_is_coming(have_stock_game: bool) -> dict:
+    """What the setup will still get, in numbers and in sentences for people."""
+    miss = missing_downloads()
+    clicks = [x for x in miss if not direct_link(x)]
+    size = sum(x["size"] for x in clicks)
+    auto = sum(x["size"] for x in miss if direct_link(x)) + (0 if check_mo2()[0] else MO2_SIZE)
+    parts = 0 if have_stock_game else steam_parts_left(steam_dir())
+    lines = []
+    if clicks:
+        lines.append(f"From Nexus Mods: {len(clicks)} file{'s' if len(clicks) > 1 else ''}, about {gb(size)}. Each has a page where you click "
+                     "once; the pages open by themselves, a few at a time.")
+    if parts:
+        lines.append(f"From Steam: two older parts of the game, about {gb(parts)}. You paste two lines for them.")
+    if auto:
+        lines.append(f"By itself: about {gb(auto)} more, then everything gets installed.")
+    if clicks:
+        lines.append(f"Time: {hours(size)} of downloading with a free Nexus account, mostly waiting. An ad blocker on nexusmods.com halves the "
+                     "speed. Premium is faster, but you don't need it.")
+    lines.append("You can stop at any time: it goes on where it stopped.")
+    return {"nexus_files": len(clicks), "nexus_bytes": size, "steam_bytes": parts, "auto_bytes": auto, "lines": lines}
+
+
+def first_page(have_stock_game: bool) -> dict:
+    """status --json "pc": the setup window shows it before anything big starts, on a new PC only."""
+    if not is_new_pc():
+        return {"new": False}
+    try:
+        checks = check_pc(have_stock_game)
+        return {"new": True, "checks": checks, "can_start": not any(c["stop"] for c in checks), "coming": what_is_coming(have_stock_game),
+                "other_folder": other_folder_possible()}
+    except Exception as e:   # it only informs: the checks that count are check_prereqs
+        return {"new": True, "error": f"{type(e).__name__}: {e}"}
+
+
+def print_first_page(pc: dict) -> None:
+    marks = {"ok": "ok", "todo": "please do this", "info": "good to know"}
+    print("This PC:")
+    for c in pc["checks"]:
+        print(f"  [{marks[c['state']]}] {c['name']}: {c['text']}")
+    print("What is coming:")
+    for line in pc["coming"]["lines"]:
+        print(f"  - {line}")
 
 
 # --------------------------------------------------------------------------- commands
@@ -427,14 +695,14 @@ def cmd_status(a) -> int:
     stages.append({"stage": "stock_game", "ok": stock_ok, "detail": [stock_why], "next": "python -I tools/friend.py stock-game"})
 
     miss = missing_downloads()
-    direct = [x for x in miss if x.get("direct_url")]
-    nexus = [x for x in miss if not x.get("direct_url")]
+    direct = [x for x in miss if direct_link(x)]
+    nexus = [x for x in miss if not direct_link(x)]
     need = lock_entries()
     detail = [f"{len(need) - len(miss)}/{len(need)} archives present"]
     if miss:
         detail.append(f"missing {len(miss)} ({sum(x['size'] for x in miss) / 1e9:.2f} GB): "
                       f"{len(nexus)} from Nexus (browser), {len(direct)} direct")
-    nxt = ("python -I tools/friend.py fetch-direct" if direct else
+    nxt = ("python -I tools/friend.py adopt (what is here already), then python -I tools/friend.py fetch-direct" if direct else
            "download the Nexus files in the browser (python -I tools/friend.py downloads), "
            "then python -I tools/friend.py adopt")
     stages.append({"stage": "downloads", "ok": not miss, "detail": detail, "next": nxt})
@@ -447,20 +715,23 @@ def cmd_status(a) -> int:
 
     ver_ok = st.get("verified_kit") == info["kit_id"] and st.get("identical") is True
     stages.append({"stage": "verify", "ok": ver_ok,
-                   "detail": [f"IDENTICAL to the host (fingerprint {st.get('fingerprint')})" if ver_ok else
+                   "detail": [f"IDENTICAL to the makers' release (fingerprint {st.get('fingerprint')})" if ver_ok else
                               ("last verify found differences: see python -I tools/friend.py verify"
                                if st.get("verified_kit") == info["kit_id"] else "not verified yet")],
                    "next": "python -I tools/friend.py verify"})
 
     nxt = next((s for s in stages if not s["ok"]), None)
+    pc = first_page(have)
     if a.json:
         print(json.dumps({"kit": info["kit_id"], "host_fingerprint": info["host_fingerprint"], "stages": stages,
                           "prereqs": [{"name": n, "ok": ok, "detail": d} for n, ok, d in pre],
                           "directx_setup": directx_setup(steam_dir()) if any(n == DIRECTX_ITEM and not ok for n, ok, _ in pre) else None,
                           "depot_lines": [f"download_depot {APP} {d['depot']} {d['manifest']}" for d in DEPOTS],
-                          "next_stage": nxt and nxt["stage"], "done": nxt is None}, indent=1))
+                          "next_stage": nxt and nxt["stage"], "done": nxt is None, "pc": pc}, indent=1))
         return 0
-    print(f"Kit {info['kit_id']}  (host fingerprint {info['host_fingerprint']})")
+    print(f"Kit {info['kit_id']}  (the release's fingerprint {info['host_fingerprint']})")
+    if pc.get("checks"):
+        print_first_page(pc)
     for s in stages:
         print(f"[{'OK' if s['ok'] else 'TODO'}] {s['stage']}")
         for d in s["detail"]:
@@ -468,7 +739,7 @@ def cmd_status(a) -> int:
     if nxt:
         print(f"\nNEXT ({nxt['stage']}): {nxt['next']}")
     else:
-        print("\nDONE: this PC matches the host. Launch MO2\\ModOrganizer.exe > 'Skyrim Together Reborn' > Run.")
+        print("\nDONE: this PC matches the makers' release. Launch MO2\\ModOrganizer.exe > 'Skyrim Together Reborn' > Run.")
     return 0
 
 
@@ -489,7 +760,7 @@ def cmd_mo2(a) -> int:
         ok, why = check_mo2()
         if not ok:
             arc.unlink(missing_ok=True)
-            sys.exit(f"MO2 files do not match the host's 2.5.2 ({why}); deleted the download, run again")
+            sys.exit(f"MO2 files do not match the makers' 2.5.2 ({why}); deleted the download, run again")
     for d in ("mods", "downloads", "overwrite", "profiles"):
         (MO2 / d).mkdir(exist_ok=True)
     (MO2 / "portable.txt").touch()
@@ -503,7 +774,7 @@ def cmd_stock_game(a) -> int:
     if extra:
         for rel in extra:
             (STOCK / rel).unlink()
-        print(f"removed {len(extra)} file(s) the host's Stock Game does not have: {', '.join(extra[:30])}")
+        print(f"removed {len(extra)} file(s) the makers' Stock Game does not have: {', '.join(extra[:30])}")
         ok, why = check_stock_game()
         print(f"Stock Game: {why}")
         return 0 if ok else 1
@@ -516,7 +787,7 @@ def cmd_stock_game(a) -> int:
         sys.exit("Skyrim Special Edition is not installed in Steam")
     bad = [k for k, n in DATA_1_7_104.items() if (game / k).stat().st_size != n]
     if bad:
-        sys.exit(f"the Steam install is not 1.7.104 ({bad}); the host's setup uses 1.7.104 data")
+        sys.exit(f"the Steam install is not 1.7.104 ({bad}); the makers' setup uses 1.7.104 data")
     print(f"copying the game from {game} (about 16 GB; the Steam install is not changed) ...", flush=True)
     STOCK.mkdir(parents=True, exist_ok=True)
     # Never copy the mods' root files (SKSE loader...) from Steam: an old copy there would replace the kit's.
@@ -540,7 +811,7 @@ def cmd_stock_game(a) -> int:
         elif p.is_dir() and not any(p.iterdir()):
             p.rmdir()
     if removed:
-        print(f"removed {len(removed)} file(s) the host's Stock Game does not have (from earlier mods in the Steam copy):")
+        print(f"removed {len(removed)} file(s) the makers' Stock Game does not have (from earlier mods in the Steam copy):")
         for r in removed[:30]:
             print("   ", r)
     cat = Path(os.environ.get("LOCALAPPDATA", "")) / "Skyrim Special Edition" / "ContentCatalog.txt"
@@ -553,12 +824,14 @@ def cmd_stock_game(a) -> int:
 
 
 def cmd_downloads(a) -> int:
-    miss = missing_downloads(a.all)
+    # The small ones first: they are here while the person clicks, and the few big ones then load without anybody
+    miss = sorted(missing_downloads(a.all), key=lambda x: x["size"])
     if a.json:
         print(json.dumps([{"mod": x["mo2_name"], "archive": x["archive"], "size": x["size"], "md5": x["md5"],
                            "optional": not x["enabled"],
                            "url": (x.get("nexus") or {}).get("url") or x.get("direct_url"),
-                           "source": "direct" if x.get("direct_url") else "nexus"} for x in miss], indent=1))
+                           "source": "direct" if x.get("direct_url") else "nexus", "github": bool(direct_link(x)),
+                           "adult": bool(x.get("adult")), "file": (x.get("nexus") or {}).get("file")} for x in miss], indent=1))
         return 0
     if not miss:
         print("all needed archives are present")
@@ -568,29 +841,34 @@ def cmd_downloads(a) -> int:
     for i, x in enumerate(miss, 1):
         url = (x.get("nexus") or {}).get("url") or x.get("direct_url")
         print(f"{i:3}. {x['mo2_name'][:40]:40} {x['size'] / 1e6:8.1f} MB  {url}"
-              + ("  [direct: friend.py fetch-direct]" if x.get("direct_url") else ""))
+              + ("  [direct: friend.py fetch-direct]" if direct_link(x) else "")
+              + ("  [marked as adult on Nexus: your account has to allow that]" if x.get("adult") else ""))
     return 1
 
 
 def cmd_fetch_direct(a) -> int:
-    rc = 0
+    rc = silent = 0
     for x in missing_downloads(a.all):
-        if not x.get("direct_url"):
+        url = direct_link(x)
+        if not url:
             continue
-        dest = DL / x["archive"]
+        instead = " (its Nexus page opens instead)" if x.get("nexus") else ""
+        if silent >= 2:   # GitHub doesn't answer: don't wait a minute for each of the others
+            print(f"skipped {x['archive']}{instead}")
+            continue
         print(f"downloading {x['archive']} ({x['size'] / 1e6:.1f} MB)")
         try:
-            download(x["direct_url"], dest)
+            download(url, DL / x["archive"], x["md5"])
         except Exception as e:
-            print(f"  FAILED: {e}")
+            print(f"  FAILED: {e}{instead}")
             rc = 1
+            if isinstance(e, OSError) and disk_full(e):
+                print(f"  the drive is full: make room on {drive_of(DL)[1]}")
+                return rc
+            silent += isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError)
             continue
-        if dest.stat().st_size != x["size"] or md5(dest) != x["md5"]:
-            dest.unlink()
-            print("  FAILED: checksum does not match the host's file; deleted")
-            rc = 1
-        else:
-            print("  ok")
+        silent = 0
+        print("  ok")
     return rc
 
 
@@ -602,7 +880,11 @@ def bring(src: Path, dest: Path, keep: bool) -> None:
         except OSError:
             pass
     part = dest.with_name(dest.name + ".part")
-    shutil.copy2(src, part)
+    try:
+        shutil.copy2(src, part)
+    except OSError:
+        drop(part)
+        raise
     part.replace(dest)
     if not keep:
         try:
@@ -611,39 +893,267 @@ def bring(src: Path, dest: Path, keep: bool) -> None:
             pass  # somebody still has it open: the copy is what counts
 
 
+def drop_broken_copies() -> None:
+    """Leftovers of a copy that broke off (the PC was switched off): up to 5 GB each, and nothing goes on from them."""
+    for x in lock_entries(include_optional=True):
+        drop(DL / (x["archive"] + ".part"))
+
+
+def whole_list(miss: list[dict]) -> list[dict]:
+    """The list for nexus.meant: all of it, the missing files first. With only those, a second copy of a file that is here
+    already would look like another version of the next file from the same page."""
+    names = {x["archive"] for x in miss}
+    return miss + [x for x in lock_entries(include_optional=True) if x["archive"] not in names]
+
+
+def look_around(src: Path, miss: list[dict], since: float, read: dict) -> tuple[list[dict], list[dict], list[str]]:
+    """(arriving, wrong, held) in the browser's folder: downloads that a browser is writing, files that are meant for a
+    missing one but aren't it, and the missing ones that lie there complete but couldn't be taken this time (no room, or
+    another program has them open). "why" is version (another one; only files that came after `since`, not what lies there
+    from earlier modding), incomplete or damaged. read: the files whose MD5 was read, and which are none of the list."""
+    arriving, wrong, named, held = [], [], [], []
+    every, missing = whole_list(miss), {x["archive"] for x in miss}
+    for p in sorted(src.iterdir()) if src.exists() else []:
+        try:
+            st = os.stat(p)   # not the folder's own list: that shows a growing file with an old size
+        except OSError:
+            continue
+        end = p.suffix.lower()
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if end in PARTIAL:
+            x, _ = nx.meant(p.name[:-len(end)], every)
+            arriving.append({"file": p.name, "bytes": st.st_size, "changed": st.st_mtime_ns // 10 ** 6, "archive": x and x["archive"]})
+        elif end in ARCHIVES:
+            x, same = nx.meant(p.name, every)
+            newest = max(st.st_mtime, st.st_ctime)
+            if not x:
+                continue
+            if st.st_size == 0:
+                named.append(x["archive"])
+            elif x["archive"] not in missing:   # a second copy of one that is here
+                continue
+            elif st.st_size == x["size"] and p.name not in read:   # nobody knows anything bad about it
+                held.append(x["archive"])
+            elif time.time() - newest > 10 and (same or newest >= since):   # younger: maybe somebody still writes it
+                why = "version" if not same else "incomplete" if st.st_size < x["size"] else "damaged"
+                wrong.append({"file": p.name, "bytes": st.st_size, "archive": x["archive"], "mod": x["mo2_name"], "why": why})
+    # Firefox keeps the place with an empty file of the right name and writes into a .part with a name of its own
+    for name in sorted(named, key=lambda n: n not in missing):
+        if all(a["archive"] != name for a in arriving):
+            for a in arriving:
+                if not a["archive"] and a["file"].lower().endswith(".part"):
+                    a["archive"] = name
+                    break
+    return arriving, wrong, held
+
+
 def cmd_adopt(a) -> int:
     src = Path(a.src) if a.src else downloads_folder()
     want = {}
     for x in lock_entries(include_optional=True):
         want.setdefault(x["size"], []).append(x)
     DL.mkdir(parents=True, exist_ok=True)
-    placed = 0
+    drop_broken_copies()
+    seen_file = WORK / "downloads-seen.json"   # a file that isn't the one it looks like is read once, not every time
+    seen = load_json(seen_file, {})
+    placed, full, still, held = [], False, {}, set()
     for p in sorted(src.iterdir()) if src.exists() else []:
-        if not p.is_file() or p.stat().st_size not in want:
-            continue
-        have = lambda f: f.exists() and f.stat().st_size == p.stat().st_size  # a half copied one is replaced
-        cands = [x for x in want[p.stat().st_size] if not have(DL / x["archive"])]
-        if not cands:
-            continue
-        h = md5(p)
-        x = next((c for c in cands if c["md5"] == h), None)
-        if not x:
-            continue
-        dest = DL / x["archive"]
-        if a.link:
-            dest.unlink(missing_ok=True)
-            os.link(p, dest)
-        else:
-            bring(p, dest, keep=a.copy)
-        placed += 1
-        print(f"adopted {x['archive']}")
-    print(f"{placed} file(s) placed from {src}")
+        x = None
+        try:
+            if not p.is_file() or p.stat().st_size not in want:
+                continue
+            have = lambda f: f.exists() and f.stat().st_size == p.stat().st_size  # a half copied one is replaced
+            cands = [x for x in want[p.stat().st_size] if not have(DL / x["archive"])]
+            if not cands:
+                continue
+            if not a.link and drive_of(p)[0] != drive_of(DL)[0] and free_space(DL) < p.stat().st_size:
+                full = True   # known before gigabytes are read and copied, every time again. A smaller one may still fit
+                continue
+            h = cached_md5(p, seen)
+            x = next((c for c in cands if c["md5"] == h), None)
+            if not x:
+                still[p.name] = seen[p.name]
+                continue
+            dest = DL / x["archive"]
+            if a.link:
+                dest.unlink(missing_ok=True)
+                os.link(p, dest)
+            else:
+                bring(p, dest, keep=a.copy)
+        except OSError as e:
+            if a.link:
+                raise
+            if x:
+                held.add(x["archive"])
+            if disk_full(e):
+                full = True
+                break
+            continue   # the browser or a virus scanner still has it open: next time
+        placed.append(x["archive"])
+        if not getattr(a, "json", False):
+            print(f"adopted {x['archive']}")
+    if still != load_json(seen_file, {}):
+        WORK.mkdir(exist_ok=True)
+        seen_file.write_text(json.dumps(still), encoding="utf-8")
     miss = missing_downloads()
+    arriving, wrong, waiting = look_around(src, miss, getattr(a, "since", None) or 0, still)
+    held = sorted(held.union(waiting) & {x["archive"] for x in miss})
+    if getattr(a, "json", False):
+        print(json.dumps({"placed": placed, "missing": [x["archive"] for x in miss], "arriving": arriving, "wrong": wrong, "held": held,
+                          "full": full, "drive": drive_of(DL)[1], "folder": str(src)}))
+        return 0
+    print(f"{len(placed)} file(s) placed from {src}")
     print(f"still missing: {len(miss)} needed archive(s)" if miss else "all needed archives are present")
-    partial = [p.name for p in src.glob("*") if p.suffix.lower() in (".crdownload", ".part", ".tmp")] if src.exists() else []
-    if partial:
-        print(f"{len(partial)} download(s) still in progress in {src}")
+    if full:
+        print(f"the drive is full: make room on {drive_of(DL)[1]}, then run this again")
+    elif held:
+        print(f"not taken yet, another program may have it open: {', '.join(held)}")
+    if arriving:
+        print(f"{len(arriving)} download(s) still in progress in {src}")
+    for w in wrong:
+        print(f"not taken: {w['file']} is {'another version of' if w['why'] == 'version' else 'not a complete'} {w['archive']}")
     return 0 if not miss else 1
+
+
+def leads_elsewhere(folder: str) -> bool:
+    """A link to another folder: following it could go round in circles."""
+    try:
+        return os.lstat(folder).st_reparse_tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
+    except OSError:
+        return True
+
+
+def copy_checked(src: Path, cands: list[dict], progress) -> dict | None:
+    """Copy src into MO2/downloads if it is one of cands, and return which. It's read only once (a stick is slow), and the
+    copy gets its name only when it is complete and right."""
+    part = DL / (cands[0]["archive"] + ".part")
+    h, done = hashlib.md5(), 0
+    try:
+        with open(src, "rb") as i, open(part, "wb") as o:
+            while chunk := i.read(4 << 20):
+                h.update(chunk)
+                o.write(chunk)
+                done += len(chunk)
+                progress(done)
+        x = next((c for c in cands if c["md5"] == h.hexdigest()), None)
+        if x:
+            part.replace(DL / x["archive"])
+        return x
+    finally:
+        drop(part)
+
+
+def cmd_own_files(a) -> int:
+    """Copy the needed archives out of a folder or stick that the person already has, subfolders too. The source is only read.
+    With --json every step is one line for the setup window."""
+    src = Path(a.src)
+
+    def tell(t: str, text: str, **more) -> None:
+        print(json.dumps({"t": t, "text": text, **more}) if a.json else text, flush=True)
+
+    if not os.path.isdir(src):   # typed wrong, or the stick has another letter now: that says nothing about the files
+        text = "That folder isn't there. Check the letter of the stick and the spelling, then try again."
+        tell("result", text, copied=[], already=0, unmatched=0, wrong=[], problem=text)
+        return 1
+    DL.mkdir(parents=True, exist_ok=True)
+    drop_broken_copies()
+    miss = missing_downloads()
+    here = {x["size"] for x in lock_entries(include_optional=True) if (DL / x["archive"]).exists() and x not in miss}
+    need = {}
+    for x in miss:
+        need.setdefault(x["size"], []).append(x)
+    fits, others, already, last = [], [], 0, time.time()
+    tell("look", f"Looking through {src} ...")
+    for folder, dirs, names in os.walk(src):
+        if Path(folder) == DL:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if not leads_elsewhere(os.path.join(folder, d))]
+        for n in names:
+            p = Path(folder, n)
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            if p.suffix.lower() in PARTIAL:
+                continue
+            if size in need:
+                fits.append((p, size))
+            elif p.suffix.lower() in ARCHIVES:
+                if size in here:
+                    already += 1
+                else:
+                    others.append((p, size))
+        if time.time() - last > 2:
+            last = time.time()
+            tell("look", f"Looking through {folder} ...")
+    copied, total, problem = [], 0, None
+    for n, (p, size) in enumerate(fits, 1):
+        cands = [x for x in need[size] if x["archive"] not in copied]
+        if not cands:
+            already += 1   # the same file twice in there
+            continue
+        what = f"Copying {n} of {len(fits)}: {cands[0]['mo2_name']}"
+        tell("copy", f"{what} ({size / 1e6:.0f} MB)" if size >= 1e6 else what)
+        step = [time.time()]
+
+        def progress(done):
+            if time.time() - step[0] > 2:
+                step[0] = time.time()
+                tell("copy", f"{what} ({done / 1e9:.1f} of {size / 1e9:.1f} GB)")
+        try:
+            x = copy_checked(p, cands, progress)
+        except OSError as e:
+            if disk_full(e):
+                problem = f"Then the drive was full: make room on {drive_of(DL)[1]} and pick the folder again."
+                break
+            if not src.exists():
+                problem = "Then the folder couldn't be read any more. Is the stick still plugged in? Pick it again to go on."
+                break
+            others.append((p, size))
+            continue
+        if x:
+            copied.append(x["archive"])
+            total += size
+            tell("copied", f"copied {x['archive']}", archive=x["archive"])
+        else:
+            others.append((p, size))
+    left = missing_downloads()
+    every = whole_list(left)
+    wrong = [{"file": p.name, "archive": x["archive"], "mod": x["mo2_name"]} for p, _ in others
+             for x in [nx.meant(p.name, every)[0]] if x in left]
+    files = lambda n: f"{n} file{'' if n == 1 else 's'}"
+    text = f"{files(len(copied) + already)} matched"
+    if copied:
+        text += f": {len(copied)} copied ({gb(total)})" + (f", {already} here already" if already else "")
+    elif already:
+        text += ", here already"
+    text = [text + "."]
+    if others:
+        mods = sorted({w["mod"] for w in wrong})
+        names = ", ".join(mods[:3]) + (" and others" if len(mods) > 3 else "")
+        text.append(f"{files(len(others))} did not match" + (f"; {len(wrong)} of them look{'s' if len(wrong) == 1 else ''} like another version or a broken copy ({names})" if wrong else "") + ".")
+    if problem:
+        text.append(problem)
+    tell("result", " ".join(text), copied=copied, already=already, unmatched=len(others), wrong=wrong, problem=problem)
+    if not a.json:
+        for w in wrong:
+            print(f"   not taken: {w['file']}")
+        print(f"still missing: {files(len(left))}" if left else "all needed archives are present")
+    return 1 if problem else 0
+
+
+def cmd_pages(a) -> int:
+    """What Nexus says about some files of the list, as JSON: {"file number": "gone", "archived", "old" or "current"}. Empty
+    when Nexus doesn't answer."""
+    numbers = {int(n) for n in a.files.split(",") if n.strip()}
+    pairs = [(x["nexus"]["mod"], x["nexus"]["file"]) for x in lock_entries(include_optional=True) if x.get("nexus") and x["nexus"]["file"] in numbers]
+    try:
+        print(json.dumps({str(n): v["state"] for n, v in nx.look_up(pairs, timeout=10).items()}))
+    except Exception:
+        print("{}")
+    return 0
 
 
 def write_mo2_config() -> None:
@@ -659,7 +1169,7 @@ def set_resolution(prefs: Path) -> str:
         u.SetProcessDPIAware()
         w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
     except Exception:
-        return "could not read the screen size; left the host's"
+        return "could not read the screen size; left the makers'"
     raw = prefs.read_bytes()
     text = raw.decode("utf-8-sig")
     text = re.sub(r"(?m)^iSize W=.*?(\r?)$", lambda m: f"iSize W={w}{m.group(1)}", text)
@@ -712,7 +1222,7 @@ def cmd_install(a) -> int:
             shutil.rmtree(dest)
         shutil.copytree(d, dest)
         print(f"generated output: {d.name}")
-    print("installing mods with the host's exact recipes (this takes a while) ...", flush=True)
+    print("installing mods with the makers' exact recipes (this takes a while) ...", flush=True)
     r = run_skymod("build")
     if r.returncode != 0:
         bad = remove_damaged_downloads()
@@ -733,7 +1243,7 @@ def cmd_install(a) -> int:
     ids = [by_name[m]["id"] for m in restore
            if m in by_name and not by_name[m].get("generated") and not by_name[m].get("local")]
     if ids:
-        print(f"restoring original files in {restore} (the host dropped its edits there)", flush=True)
+        print(f"restoring original files in {restore} (the makers dropped their edits there)", flush=True)
         if run_skymod("build", "--only", ",".join(ids), "--force").returncode != 0:
             sys.exit("skymod build failed (see above)")
     n = 0
@@ -744,7 +1254,7 @@ def cmd_install(a) -> int:
             shutil.copy2(f, MO2 / "mods" / mod / rel)
             n += 1
     if n:
-        print(f"applied {n} host edit(s) on top of the installed mods")
+        print(f"applied {n} edit(s) of the makers on top of the installed mods")
     # Root files (SKSE loader...) that differ from the host's: reinstall the mods that put them there.
     diff = stock_differences(info)
     if diff and only_root_files(diff, info):
@@ -757,9 +1267,9 @@ def cmd_install(a) -> int:
         from skylib import bodyslide
         out = MO2 / "mods" / bodyslide.OUTPUT_MOD
         if info.get("bodyslide_sha1") and out.exists() and bodyslide.output_hash(out)[1] == info["bodyslide_sha1"]:
-            print("BodySlide body meshes already match the host's: not rebuilt")
+            print("BodySlide body meshes already match the makers': not rebuilt")   # update.ps1 waits for "BodySlide body meshes"
         else:
-            print("rebuilding the BodySlide body meshes with the host's groups and presets (1-2 minutes) ...", flush=True)
+            print("rebuilding the BodySlide body meshes with the makers' groups and presets (1-2 minutes) ...", flush=True)
             if run_skymod("bodyslide").returncode != 0:
                 sys.exit("BodySlide rebuild failed (see above)")
             if run_skymod("build").returncode != 0:  # enables the now-filled BodySlide Output mod
@@ -826,32 +1336,32 @@ def cmd_verify(a) -> int:
     print(f"   {len(lock_entries()) - len(bad)} ok" + "".join(f"\n   {b}" for b in bad))
     problems += bad
 
-    print("== Stock Game vs the host's")
+    print("== Stock Game vs the makers'")
     sg = [f"{kind} {path}" for kind, path in stock_differences(info)]
-    print(f"   {len(info['stock_game_files'])} host files, {len(sg)} difference(s)" + "".join(f"\n   {s}" for s in sg[:40]))
+    print(f"   {len(info['stock_game_files'])} files in the makers' list, {len(sg)} difference(s)" + "".join(f"\n   {s}" for s in sg[:40]))
     problems += sg
 
     if info.get("bodyslide_sha1"):
         from skylib import bodyslide
-        print("== BodySlide body meshes vs the host's")
+        print("== BodySlide body meshes vs the makers'")
         n, digest = bodyslide.output_hash(MO2 / "mods" / bodyslide.OUTPUT_MOD)
         ok = digest == info["bodyslide_sha1"]
-        print(f"   {n} files, {'identical' if ok else 'DIFFERENT'} (sha1 {digest[:12]}, host {info['bodyslide_sha1'][:12]})")
+        print(f"   {n} files, {'identical' if ok else 'DIFFERENT'} (sha1 {digest[:12]}, the makers' {info['bodyslide_sha1'][:12]})")
         if not ok:
-            problems.append("BodySlide output differs from the host's: run  python -I tools/friend.py install  again")
+            problems.append("BodySlide output differs from the makers': run  python -I tools/friend.py install  again")
 
     print("== mod setup check")
     r = run_skymod("check", capture=True)
     errs = [l.strip() for l in r.stdout.splitlines() if "[ERROR]" in l]
     m = re.search(r"(\d+) warning", r.stdout)
-    print(f"   {len(errs)} error(s); {m.group(1) if m else '?'} warning(s) (warnings mirror the host's own "
+    print(f"   {len(errs)} error(s); {m.group(1) if m else '?'} warning(s) (warnings mirror the makers' own "
           "unfinished items: ignore them)" + "".join(f"\n   {e}" for e in errs))
     if r.returncode not in (0, 1):
         print(r.stdout[-1500:], r.stderr[-1500:])
         problems.append("skymod check crashed")
     problems += errs
 
-    print("== co-op fingerprint vs the host")
+    print("== co-op fingerprint vs the release")
     r = run_skymod("fingerprint", "--out", str(MY_FP), capture=True)
     if r.returncode != 0:
         print(r.stdout[-1500:], r.stderr[-1500:])
@@ -862,17 +1372,20 @@ def cmd_verify(a) -> int:
         print(f"   {line}")
     save_state(verified_kit=info["kit_id"], identical=identical, fingerprint=mine_fp["coop_fingerprint"])
     if identical and not problems:
-        print(f"\nRESULT: IDENTICAL to the host (fingerprint {mine_fp['coop_fingerprint']}). Ready to play.")
+        print(f"\nRESULT: IDENTICAL to the makers' release (fingerprint {mine_fp['coop_fingerprint']}). Ready to play.")
         return 0
     if identical:
         print(f"\nRESULT: fingerprint matches ({mine_fp['coop_fingerprint']}) but {len(problems)} problem(s) above need fixing.")
         return 1
-    print(f"\nRESULT: DIFFERENT from the host (mine {mine_fp['coop_fingerprint']}, host {host_fp['coop_fingerprint']}). "
-          f"Send the host {MY_FP.name} and the lines above.")
+    print(f"\nRESULT: DIFFERENT from the makers' release (mine {mine_fp['coop_fingerprint']}, theirs {host_fp['coop_fingerprint']}). "
+          f"Send the makers {MY_FP.name} and the lines above.")
     return 1
 
 
 def cmd_run(a) -> int:
+    pc = first_page(check_stock_game()[0])
+    if pc.get("checks"):
+        print_first_page(pc)
     pre_bad = [(n, d) for n, ok, d in check_prereqs(check_stock_game()[0] or bool(only_too_much())) if not ok]
     if pre_bad:
         print("Prerequisites missing:")
@@ -888,8 +1401,8 @@ def cmd_run(a) -> int:
         if cmd_stock_game(a):
             return 1
     a.all = False
+    cmd_adopt(a)   # what the person has already isn't downloaded again
     cmd_fetch_direct(a)
-    cmd_adopt(a)
     miss = missing_downloads()
     if miss:
         print(f"\n{len(miss)} archive(s) still to download from Nexus: python -I tools/friend.py downloads")
@@ -919,7 +1432,15 @@ def main(argv=None) -> int:
         g = s.add_mutually_exclusive_group()
         g.add_argument("--copy", action="store_true", help="copy instead of move")
         g.add_argument("--link", action="store_true", help="hard-link instead of move (same drive only)")
+        if name == "adopt":
+            s.add_argument("--json", action="store_true", help="one JSON object: placed, missing, arriving, wrong")
+            s.add_argument("--since", type=float, help="report other versions only if they came after this time (seconds since 1970)")
         s.set_defaults(fn=fn)
+    s = sub.add_parser("own-files"); s.set_defaults(fn=cmd_own_files)
+    s.add_argument("--from", dest="src", required=True, help="a folder or stick with archives of your own; it is only read")
+    s.add_argument("--json", action="store_true", help="one JSON object per step")
+    s = sub.add_parser("pages"); s.set_defaults(fn=cmd_pages)
+    s.add_argument("--files", required=True, help="Nexus file numbers, with commas")
     s = sub.add_parser("install"); s.set_defaults(fn=cmd_install)
     s.add_argument("--previous", help="folder with the previous kit's kit-info.json (set by the updater)")
     s = sub.add_parser("prune"); s.set_defaults(fn=cmd_prune)

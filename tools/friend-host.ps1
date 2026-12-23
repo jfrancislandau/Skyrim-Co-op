@@ -10,10 +10,10 @@ Start hosting does, in order:
      server's mod check compares players with what is installed here. A running server on an older mod setup restarts.
   2. starts Server\SkyrimTogetherServer.exe and waits until it listens on UDP 10578.
   3. tools\upnp.ps1: asks the router to forward UDP+TCP 10578 (the server) and TCP 10579 (AI voices) to this PC, and
-     reads the public address from the router.
+     reads the public address from the router. A router that doesn't do this may have the ports forwarded by hand: then a
+     web service says the address (Get-OutsideAddress), and the invite is made all the same.
   4. the AI voices: starts mantella_mirror.py host, which shares each PC's AI NPC lines with the other one, and Ollama
-     if this PC runs its own Mantella (the usual host's PC does; player 2's after the setup in CLAUDE.md, "Running the
-     AI voices on this PC": Ollama, then mantella_mirror.py setup-host --pull).
+     if this PC runs its own Mantella (the makers' PC does; another after Set up AI voices in the Skyrim Co-op window).
 
 Without a window (for Claude, or by hand):
   powershell -ExecutionPolicy Bypass -File tools\friend-host.ps1 -Start     # the four steps; exit code 0 when hosting
@@ -38,8 +38,12 @@ $UpnpPs1 = Join-Path $Root 'tools\upnp.ps1'
 $Mirror = Join-Path $Root 'tools\mantella_mirror.py'
 $Result = Join-Path $Work 'host-session.json'
 $SessionFile = Join-Path $Work 'session.json'   # who hosts, as the launcher's Play remembers it
-$IsSource = -not (Test-Path -LiteralPath (Join-Path $Root 'kit\kit-info.json'))   # the usual host's PC
+$IsSource = -not (Test-Path -LiteralPath (Join-Path $Root 'kit\kit-info.json'))   # the makers' PC
 $VoicesState = Join-Path $Work 'mantella_voices.json'   # written by mantella_mirror.py setup-host
+$VoicesSetupState = Join-Path $Work 'voices-setup.json'   # written by voices-setup.ps1: {done}
+$PeerState = Join-Path $Work 'mantella_peer.json'       # written by the voice relay while it is connected: {voices}
+$JoinState = Join-Path $Work 'mantella_mirror.json'     # the other player's server, once Join friend was used here: {host, password}
+$SentState = Join-Path $Work 'host-invite.json'         # the last invite that was copied: {address, router}; launcher.ps1 reads it too
 $OllamaApp = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
 $PsExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $StrExe = Join-Path $Root 'MO2\mods\Skyrim Together Reborn\SkyrimTogetherReborn\SkyrimTogether.exe'
@@ -76,15 +80,56 @@ function Get-RelayKind($Relay) {
 }
 function Get-HostRelay { return , @((Get-Relay) | Where-Object { (Get-RelayKind $_) -ne 'join' }) }
 function Test-RunsVoices { return $IsSource -or (Test-Path -LiteralPath $VoicesState) }
+# Does the other PC run its own Mantella? $null: not known (as in launcher.ps1)
+function Get-PeerVoices($Relays) {
+    try {
+        $at = (Get-Item -LiteralPath $PeerState).LastWriteTime
+        if (@($Relays | Where-Object { $_.CreationDate -gt $at }).Count -gt 0) { return $null }   # left by an earlier relay
+        $p = Read-Json $PeerState
+        if ($p -and $p.voices -is [bool]) { return $p.voices }
+    } catch {}
+    return $null
+}
+function Test-RelayConnected {
+    try {
+        return @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections() |
+            Where-Object { $_.LocalEndPoint.Port -eq 10579 -and "$($_.State)" -eq 'Established' }).Count -gt 0
+    } catch { return $false }
+}
 function Get-Password {
     try {
         foreach ($l in [IO.File]::ReadAllLines($ServerIni)) { if ($l -match '^\s*sPassword\s*=\s*(.*?)\s*$') { return $Matches[1] } }
     } catch {}
     return ''
 }
+# What Copy invite copies; launcher.ps1 reads it on the other PC (Read-Invite). The player who hosts the first time the two
+# play together leads the party from then on. A PC that never joined the other one is hosting that first time, or led all
+# along: its invite says so, and the other game follows even if that player hosted alone before (launcher.ps1, Write-GamePick).
+function Get-Invite([string]$Address) {
+    $text = "Skyrim Co-op invite  Address: ${Address}:$Port  Password: $(Get-Password)"
+    $joined = Read-Json $JoinState
+    if (-not ($joined -and $joined.host)) { $text += '  Leader: the sender' }
+    return $text
+}
 # An address nobody outside can reach: a home network's, or one an internet provider shares between customers
 function Test-PrivateAddress([string]$Ip) {
     return $Ip -match '^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)'
+}
+# This PC's address as the internet sees it, for a router that doesn't say it: two services that only answer with that
+function Get-OutsideAddress {
+    $urls = 'https://checkip.amazonaws.com/', 'https://api.ipify.org/'
+    if ($env:SKYCOOP_ADDRESS_URL) { $urls = @($env:SKYCOOP_ADDRESS_URL) }   # testing only
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $ProgressPreference = 'SilentlyContinue'
+    foreach ($u in $urls) {
+        try {
+            $c = (Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 8 -Headers @{ 'User-Agent' = 'SkyrimCoop' }).Content
+            if ($c -is [byte[]]) { $c = [Text.Encoding]::ASCII.GetString($c) }   # an answer that doesn't say it is text
+            $ip = ([string]$c).Trim()
+            if ($ip -match '^\d{1,3}(\.\d{1,3}){3}$' -and -not (Test-PrivateAddress $ip)) { return $ip }
+        } catch {}
+    }
+    return ''
 }
 function Get-RouterAddress {
     try { return [string](New-Object -ComObject HNetCfg.NATUPnP).StaticPortMappingCollection.Item($Port, 'UDP').ExternalIPAddress } catch { return '' }
@@ -155,8 +200,14 @@ function Start-Hosting {
         $r.router = 'shared'
         $r.routerNote = "Your router has no public address of its own (a second router, or your internet provider, sits in front of it), so nobody can reach this PC directly. Use ZeroTier: Co-op guide, Networking."
     } else {
-        $r.router = 'none'
-        $r.routerNote = "The router did not open the ports by itself. Turn on UPnP in the router, or forward UDP 10578 and TCP 10579 to this PC, then click Start hosting again. Or use ZeroTier: Co-op guide, Networking."
+        $r.address = Get-OutsideAddress
+        if ($r.address) {
+            $r.router = 'hand'
+            $r.routerNote = "The router did not open the ports by itself. Did you forward UDP 10578 and TCP 10579 to this PC by hand? Then send the invite. If not, do that, or turn on UPnP in the router. Or use ZeroTier: Co-op guide, Networking."
+        } else {
+            $r.router = 'none'
+            $r.routerNote = "The router did not open the ports by itself, and this PC could not find out its internet address. Is it online? Click Stop hosting, then Start hosting again."
+        }
     }
 
     # AI voices: the relay waits for the other PC and shares lines both ways
@@ -208,7 +259,7 @@ if ($Status) {
     if ($s.Count -gt 0 -and $last -and $last.address) { "address: $($last.address):$Port ($($last.router))" }
     if ((Get-HostRelay).Count -eq 0) { 'voices:  no relay running' }
     elseif (Test-RunsVoices) { 'voices:  relay running; this PC runs its own Mantella' }
-    else { 'voices:  relay running; only the other PC runs Mantella (not set up here)' }
+    else { 'voices:  relay running; Mantella is not set up on this PC' }
     exit 0
 }
 
@@ -272,7 +323,7 @@ function New-Button([int]$X, [int]$Y, [int]$W, [int]$H, [string]$Text) {
 }
 
 [void](New-Label $form 20 10 560 38 'Host this session' (New-Object System.Drawing.Font('Segoe UI Semibold', 17)))
-$sub = New-Label $form 22 50 560 20 'The server runs on this PC, and both of you join it. Keep this PC on while you play.' $small
+$sub = New-Label $form 22 50 560 20 'Both of you join the server on this PC. Keep the PC on while you play. You can close this window.' $small
 $sub.ForeColor = [System.Drawing.Color]::DimGray
 
 $steps = New-Object System.Windows.Forms.GroupBox
@@ -298,7 +349,7 @@ $lblVoice = New-Label $box 12 48 536 22 ''
 $lblRouter = New-Label $box 12 72 536 58 ''   # three lines: what went wrong goes here too
 $lblRouter.Font = $small
 
-[void](New-Label $form 20 434 60 22 'Invite')
+$lblInvite = New-Label $form 20 434 424 22 'Invite'
 $txtInvite = New-Object System.Windows.Forms.TextBox
 $txtInvite.Location = Pt 20 460
 $txtInvite.Size = Sz 560 26
@@ -317,47 +368,62 @@ $ui = @{ job = $null; stopping = $false; last = $null; note = $null; tick = 0 }
 
 function Set-Line($Label, [string]$Text, $Color) { if ($Label.Text -ne $Text) { $Label.Text = $Text }; $Label.ForeColor = $Color }
 
-# The last start's outcome, when it is about the server that runs now (Play starts it without this window)
+# The last start's outcome, when it is about the server that runs now. Play starts it without this window, and looks at the
+# address again when it runs already: so this is read again and again.
 function Read-Last($Server) {
     try { if ((Get-Item -LiteralPath $Result -ErrorAction Stop).LastWriteTime -gt $Server.StartTime) { return Read-Json $Result } } catch {}
     return $null
 }
 
+# The AI voices line: text and color. Like the Skyrim Co-op window (launcher.ps1, Get-Lines), it only promises voices that
+# are set up. $On: the server runs
+function Get-VoiceLine([bool]$On) {
+    $s = Read-Json $VoicesSetupState
+    $own = (Test-RunsVoices) -and -not ($s -and $s.done -eq $false)
+    $relays = @(); if ($On) { $relays = Get-HostRelay }
+    if ($On -and $relays.Count -eq 0) { return @('AI voices: the relay window is closed. Click AI voices in the Skyrim Co-op window.', $orange) }
+    if ($On -and (Test-RelayConnected)) {
+        if ($own) { return @('AI voices: connected. You both hear every AI NPC.', $green) }
+        $peer = Get-PeerVoices $relays
+        if ($peer) { return @('AI voices: connected. Only your friend can talk to NPCs.', $green) }
+        if ($peer -eq $false) { return @('AI voices: not set up on either PC yet', $gray) }
+        return @('AI voices: connected, but not set up on this PC', $green)
+    }
+    if (-not $own) { return @('AI voices: not set up on this PC. If your friend has them, you hear them too.', $gray) }
+    if ($On) { return @('AI voices: ready, waiting for the other player', $gray) }
+    return @('AI voices: start with the server', $gray)
+}
+
 function Show-State {
     $srv = Get-Server
-    if ($srv.Count -gt 0 -and -not $ui.job -and -not $ui.last) { $ui.last = Read-Last $srv[0] }
+    if ($srv.Count -gt 0 -and -not $ui.job) { $new = Read-Last $srv[0]; if ($new -and $new.ok) { $ui.last = $new } }
     if ($srv.Count -eq 0 -and -not $ui.job) { $ui.last = $null }
     $on = $srv.Count -gt 0
     $busy = [bool]$ui.job
     $last = $ui.last
     if ($busy -and $ui.stopping) { Set-Line $lblServer 'Server: stopping, and closing the ports in the router ...' $gray }
     elseif ($busy) { Set-Line $lblServer 'Server: starting (up to a minute) ...' $gray }
-    elseif ($on) { Set-Line $lblServer "Server: running since $($srv[0].StartTime.ToString('h:mm tt')). It keeps running if you close this window." $green }
+    elseif ($on) { Set-Line $lblServer "Server: runs since $($srv[0].StartTime.ToString('h:mm tt')) in its own black window. Leave that one open." $green }
     elseif ($ui.note) { Set-Line $lblServer 'Server: could not start' $red }
     else { Set-Line $lblServer 'Server: not running' $gray }
 
-    if ($on -and -not $busy -and (Get-HostRelay).Count -gt 0) {
-        $linked = $false
-        try {
-            $linked = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections() |
-                Where-Object { $_.LocalEndPoint.Port -eq 10579 -and "$($_.State)" -eq 'Established' }).Count -gt 0
-        } catch {}
-        if ($linked) { Set-Line $lblVoice 'AI voices: connected to the other player' $green }
-        else { Set-Line $lblVoice 'AI voices: ready. Waiting for the other player to click Join friend' $gray }
-    } elseif ($on -and -not $busy) { Set-Line $lblVoice 'AI voices: the relay window is closed. Click AI voices in the Skyrim Co-op window.' $orange }
-    else { Set-Line $lblVoice 'AI voices: start with the server' $gray }
+    $v = Get-VoiceLine ($on -and -not $busy)
+    Set-Line $lblVoice $v[0] $v[1]
 
     $invite = ''
     if ($on -and -not $busy -and $last) {
         if ($last.router -eq 'ok') { Set-Line $lblRouter 'Router: the ports are open, so the other player can join.' $green }
-        elseif ($last.router -eq 'second') { Set-Line $lblRouter "Router: $($last.routerNote)" $orange }
+        elseif ('second', 'hand' -contains $last.router) { Set-Line $lblRouter "Router: $($last.routerNote)" $orange }
         elseif ($last.router -eq 'zerotier') { Set-Line $lblRouter 'Router: not needed, the invite uses your ZeroTier address. The other player must be on the same ZeroTier network.' $green }
         else { Set-Line $lblRouter "Router: $($last.routerNote)" $red }
-        if ($last.address) { $invite = "Skyrim Co-op invite  Address: $($last.address):$Port  Password: $(Get-Password)" }
+        if ($last.address) { $invite = Get-Invite $last.address }
     } elseif ($on -and -not $busy) { Set-Line $lblRouter 'Router: not checked yet. Stop and start hosting to make a new invite.' $orange }
     elseif ($ui.note -and -not $busy) { Set-Line $lblRouter $ui.note $red }
     else { Set-Line $lblRouter 'Router: checked when you start hosting' $gray }
-    if ($txtInvite.Text -ne $invite) { $txtInvite.Text = $invite }
+    if ($txtInvite.Text -ne $invite) { $txtInvite.Text = $invite; $btnCopy.Text = 'Copy invite' }
+    $sent = Read-Json $SentState
+    if ($invite -and $sent -and $sent.address -and $sent.address -ne $last.address) { Set-Line $lblInvite 'Invite: your address is new, so please send it again.' $orange }
+    else { Set-Line $lblInvite 'Invite' $form.ForeColor }
     $btnCopy.Enabled = [bool]$invite
 
     if ($busy) { $btnStart.Text = 'Starting ...'; if ($ui.stopping) { $btnStart.Text = 'Stopping ...' }; $btnStart.Enabled = $false }
@@ -389,6 +455,8 @@ $btnCopy.Add_Click({
     if (-not $txtInvite.Text) { return }
     try { [System.Windows.Forms.Clipboard]::SetText($txtInvite.Text); $btnCopy.Text = 'Copied' }
     catch { $txtInvite.Focus(); $txtInvite.SelectAll() }   # another program holds the clipboard: Ctrl+C by hand
+    try { [IO.File]::WriteAllText($SentState, (@{ address = [string]$ui.last.address; router = [string]$ui.last.router } | ConvertTo-Json), $Utf8) } catch {}
+    Show-State
 })
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -415,7 +483,7 @@ if ($Snapshot) {
     $form.Location = New-Object System.Drawing.Point(-3000, -3000)
     $form.ShowInTaskbar = $false
     Show-State
-    $txtInvite.Text = "Skyrim Co-op invite  Address: 203.0.113.7:$Port  Password: abcd-efgh-jkmn"
+    $txtInvite.Text = "Skyrim Co-op invite  Address: 203.0.113.177:$Port  Password: abcd-efgh-jkmn  Leader: the sender"
     $form.Show()
     [System.Windows.Forms.Application]::DoEvents()
     $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
