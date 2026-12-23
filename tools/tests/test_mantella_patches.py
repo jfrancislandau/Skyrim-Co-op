@@ -1,0 +1,259 @@
+"""Offline test of the co-op fixes inside Mantella.exe (modlist/patches/mantella/coop_mantella):
+python -I tools/tests/test_mantella_patches.py [folder with MO2]
+
+Runs them against small stand-ins for uvicorn, FastAPI and Mantella's Conversation, Transcriber and request handler,
+which block and keep the microphone open the way Mantella 0.14's do. With Mantella installed it also checks that the
+recipe's text to patch is there. Whether the real exe loads and obeys them: tools/tests/mantella_exe_test.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import types
+from pathlib import Path
+
+sys.dont_write_bytecode = True   # the release ships modlist/patches as it is
+PROJECT = Path(__file__).resolve().parents[2]
+PATCHES = PROJECT / "modlist" / "patches" / "mantella"
+
+
+def module(name: str, **members):
+    m = types.ModuleType(name)
+    m.__dict__.update(members)
+    sys.modules[name] = m
+    return m
+
+
+class Route:
+    def __init__(self, path, endpoint):
+        self.path, self.endpoint = path, endpoint
+
+
+class FastAPI:
+    def __init__(self):
+        self.router = types.SimpleNamespace(routes=[])
+
+    def post(self, path):
+        return lambda f: self.router.routes.append(Route(path, f)) or f
+
+
+class Transcriber:
+    def __init__(self):
+        self._transcription_ready, self._current_transcription, self._speech_detected = threading.Event(), "", False
+        self.is_listening = False
+
+    @property
+    def has_player_spoken(self):
+        return self._speech_detected
+
+    def start_listening(self):
+        self.is_listening = True
+
+    def stop_listening(self):
+        self.is_listening = self._speech_detected = False
+
+    def hear(self, words):   # what the microphone's own thread does
+        self._current_transcription = words
+        self._transcription_ready.set()
+
+    def get_latest_transcription(self):
+        self._transcription_ready.wait(timeout=None)
+        self._transcription_ready.clear()
+        words, self._current_transcription = self._current_transcription, ""
+        return words
+
+
+class Conversation:
+    def __init__(self, stt, events):
+        self.stt, self.events = stt, events
+
+    def end(self, end_timestamp=None):
+        self.events.append(f"summary, mic {'open' if self.stt.is_listening else 'closed'}")
+        time.sleep(0.3)
+
+
+ran = []
+module("uvicorn", run=lambda app, **kw: ran.append((app, kw)))
+module("fastapi", Request=object)
+for name in ("src", "src.conversation", "src.stt"):
+    module(name)
+module("src.conversation.conversation", Conversation=Conversation)
+module("src.stt.stt", Transcriber=Transcriber)
+
+
+class Mantella:
+    """The server with its one request handler, as in mantella_route.py and game_manager.py."""
+
+    def __init__(self):
+        self.app, self.events, self.stt, self.talk, self.busy = FastAPI(), [], None, None, 0
+        self.app.post("/other")(None)
+        self.app.post("/mantella")(self.handle)
+        self.app.post("/ui")(None)
+
+    async def handle(self, request):
+        data = await request.json()
+        kind = data["mantella_request_type"].removeprefix("mantella_")
+        self.busy += 1
+        assert self.busy == 1, "two requests at once"
+        try:
+            self.events.append(kind)
+            if kind == "start_conversation":
+                self.stt = self.stt or Transcriber()
+                self.talk = Conversation(self.stt, self.events)
+            elif kind == "player_input":
+                self.stt.start_listening()
+                return {"heard": self.stt.get_latest_transcription()}
+            elif kind == "continue_conversation":
+                if self.stt.has_player_spoken:
+                    return {"interrupted": True}
+            elif kind == "end_conversation" and self.talk:
+                self.talk.end(1.0)
+                self.talk = None
+            return {"mantella_reply_type": "mantella_" + kind}
+        finally:
+            self.busy -= 1
+
+    def ask(self, kind):
+        """Send a request; returns a function that waits for the reply."""
+        data = {"mantella_request_type": "mantella_" + kind}
+        endpoint = next(r.endpoint for r in self.app.router.routes if r.path == "/mantella")
+
+        async def json():
+            return data
+        future = asyncio.run_coroutine_threadsafe(endpoint(types.SimpleNamespace(json=json)), loop)
+        return lambda: future.result(5)
+
+
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+logging.getLogger("Mantella").addHandler(logging.NullHandler())
+logging.getLogger("Mantella").propagate = False
+IGNORED = {"mantella_reply_type": "mantella_init_completed"}
+ORIGINAL = (Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end)
+
+
+def start(folder: Path = PATCHES) -> Mantella:
+    """Mantella as the exe starts it: gradio imports the loader, then Mantella starts its web server."""
+    Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end = ORIGINAL
+    for name in [n for n in sys.modules if n.split(".")[0] == "coop_mantella"]:
+        del sys.modules[name]
+    sys.modules["uvicorn"].run = lambda app, **kw: ran.append((app, kw))
+    ran.clear()
+    sys.path.insert(0, str(folder))
+    try:
+        import coop_mantella  # noqa: F401
+        m = Mantella()
+        sys.modules["uvicorn"].run(m.app, port=4999)
+    finally:
+        sys.path.remove(str(folder))
+    assert ran == [(m.app, {"port": 4999})], "the server starts once, as Mantella asked"
+    return m
+
+
+def test_end_does_not_wait_for_your_words():
+    m = start()
+    assert [r.path for r in m.app.router.routes] == ["/other", "/mantella", "/ui"]
+    m.ask("start_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.2)
+    assert m.stt.is_listening
+    t = time.monotonic()
+    assert m.ask("end_conversation")() == {"mantella_reply_type": "mantella_end_conversation"}
+    assert time.monotonic() - t < 1.0
+    assert words() == IGNORED
+    assert m.events[-1] == "summary, mic closed" and not m.stt.is_listening
+
+
+def test_next_conversation_hears_only_new_words():
+    m = start()
+    m.ask("start_conversation")()
+    m.stt.start_listening()
+    m.stt.hear("said while walking away")
+    m.ask("end_conversation")()
+    m.ask("start_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.2)
+    m.stt.hear("hello there")
+    assert words() == {"heard": "hello there"}
+    assert m.ask("continue_conversation")() == {"mantella_reply_type": "mantella_continue_conversation"}
+    m.stt._speech_detected = True
+    assert m.ask("continue_conversation")() == {"interrupted": True}, "interrupting an NPC still works"
+
+
+def test_one_end_is_enough():
+    m = start()
+    m.ask("start_conversation")()
+    ends = [m.ask("end_conversation") for _ in range(3)]
+    assert [e() for e in ends] == [{"mantella_reply_type": "mantella_end_conversation"}, IGNORED, IGNORED]
+    assert m.events.count("end_conversation") == 1
+    assert m.ask("end_conversation")() != IGNORED, "a later one is answered: the game may be out of step with the server"
+
+
+def test_in_order():
+    m = start()
+    kinds = ["initialize", "start_conversation", "continue_conversation", "continue_conversation", "end_conversation"]
+    for reply in [m.ask(k) for k in kinds]:
+        reply()
+    assert [e for e in m.events if "summary" not in e] == kinds
+
+
+def test_mic_closes_when_the_game_is_gone():
+    m = start()
+    sys.modules["coop_mantella.proximity"].QUIET_SECONDS = 0.3
+    m.ask("start_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.6)
+    assert m.stt.is_listening, "never while the NPC waits for you"
+    m.stt.hear("hello")
+    words()
+    m.stt.start_listening()   # Mantella leaves it open while the NPC answers
+    time.sleep(0.1)
+    m.ask("continue_conversation")()
+    time.sleep(0.2)
+    assert m.stt.is_listening, "each request starts the wait again"
+    time.sleep(0.4)
+    assert not m.stt.is_listening
+
+
+def test_a_broken_fix_is_left_out():
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(PATCHES / "coop_mantella", Path(tmp) / "coop_mantella", ignore=shutil.ignore_patterns("__pycache__"))
+        (Path(tmp) / "coop_mantella" / "broken.py").write_text("import nothing_like_this\n")
+        m = start(Path(tmp))
+    assert m.ask("initialize")() == {"mantella_reply_type": "mantella_initialize"}
+    before = Conversation.end
+    del sys.modules["src.stt.stt"].Transcriber   # as after an update that moved it
+    try:
+        m = start()
+        assert Conversation.end is ORIGINAL[2] is not before, "nothing half done"
+        assert m.ask("initialize")() == {"mantella_reply_type": "mantella_initialize"}
+    finally:
+        sys.modules["src.stt.stt"].Transcriber = Transcriber
+
+
+def test_recipe():
+    mods = json.loads((PROJECT / "modlist" / "install.json").read_text(encoding="utf-8"))["mods"]
+    steps = next(m for m in mods if m.get("id") == "mantella")["patches"]
+    copied = {s["to"].rsplit("/", 1)[1] for s in steps if "copy" in s}
+    assert copied == {p.name for p in (PATCHES / "coop_mantella").glob("*.py")}, "every file has its copy step"
+    assert all((PROJECT / s["copy"]).is_file() for s in steps if "copy" in s)
+    edit = next(s for s in steps if "edit" in s)
+    installed = Path(sys.argv[1] if len(sys.argv) > 1 else PROJECT) / "MO2" / "mods" / "Mantella" / edit["edit"]
+    if not installed.is_file():
+        return "Mantella isn't installed here"
+    text = installed.read_text(encoding="utf-8")
+    assert text.count(edit["replace"]) == 1 or text.count(edit["find"]) == 1
+    return None
+
+
+if __name__ == "__main__":
+    for test, run in list(globals().items()):
+        if test.startswith("test_"):
+            note = run()
+            print("ok  ", test, f"({note})" if note else "")

@@ -77,16 +77,50 @@ of the relay: with an older one on either side, only the lines from the PC that 
 - A player without the setup asks the other one over Discord. Mantella
   listens only to the microphone of the PC it runs on, and each PC's NPCs remember
   only the conversations held there.
-- The mic is **always on** during a conversation (no push-to-talk, by choice).
-  The NPC hears everything you say, chat with the other player included, and
-  answers it. That is why some replies seem off-topic. To talk privately, end
-  the conversation first.
+- **Conversations work only near the NPC**, and walking away ends them: see
+  [How close you must be](#how-close-you-must-be).
+- The mic is **on during a conversation** (no push-to-talk, by choice) and off
+  otherwise. The NPC hears everything you say, chat with the other player included,
+  and answers it. That is why some replies seem off-topic. To talk privately, walk
+  away or end the conversation first.
 - It only syncs for NPCs **your client owns**: normally the player who enters an
   area first. If the other player hears nothing for one NPC, both leave, and the
   one who wants to talk goes back in first.
 - Turned off on purpose: actions that hand items over (`Inventory`) or move
   NPCs around (`MoveTo`, `Follow`, `TravelTo`...). They desync in co-op. Still on:
   Attack, Barter, Flee, Stand Down, End Conversation.
+
+## How close you must be
+
+| | Distance |
+|---|---|
+| Start a conversation, or add someone to it | within **8 m** |
+| Keep talking | up to **12 m**, so a few steps back don't cut it off |
+| Out of range for 4 seconds, through a door, or fast travel | it **ends by itself** |
+
+- You see *"You walked away from the conversation."*, then *"Conversation ended."* It ends
+  the same way as with Mantella's End spell: the NPC keeps the memory of what was said.
+- In a **group**, only those who are too far away leave. The others go on.
+- Starting from too far shows *"... is too far away to talk to."*
+- **The mic closes when the conversation ends.** What you say after that reaches no NPC, and
+  nothing you said while walking off turns up in the next conversation. It also closes when
+  Mantella hears nothing from the game for 30 seconds, for example after you close the game
+  or load another save.
+- To change the distance: in the game's Mod Configuration menu, **Mantella > General >
+  Trigger Distance**. That is the start distance in meters, and a conversation lasts until one
+  and a half times as far. Mantella's own default of 20 means 8 here, so for 20 m choose 19
+  or 21.
+- **The other player** hears and reads an NPC's Mantella lines as any other NPC speech, only
+  near that NPC. Skyrim Together sends them only to players in the same interior, or within
+  about two map cells outdoors. Then the game's own limits apply: subtitles up to about 18 m,
+  and the voice fades with distance and is silent at about 42 m. Subtitles outside the
+  dialogue menu also need **General Subtitles** on in the game's settings.
+
+How it works: Mantella has no setting for this and never looks at the distance once a
+conversation runs. The **Co-op Mantella Range** mod (`tools\mantella_range.py`) looks once a
+second. Mantella.exe also gets a small fix (`modlist\patches\mantella`): it used to finish
+waiting for your words before it handled "end the conversation", and it never closed the mic.
+Mantella's window says `Co-op fix on: proximity` when it starts.
 
 ## Settings (a PC with the voices set up)
 
