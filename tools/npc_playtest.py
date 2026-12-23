@@ -2,8 +2,10 @@
 """Play-test Mantella's NPC conversations without the game.
 
 A pretend game talks to private copies of Mantella over the same HTTP messages the Skyrim mod sends, with typed player
-lines, and scores the answers by fixed rules. The conversations are in tools/npc_scenarios.py. The live Mantella, its
-settings and the NPCs' memories are not touched: the copies have their own folder, port, voice slots and temp folder
+lines, and scores the answers, every run by the same rules. The rules find faults (no answer, chatter answered, a wrong
+action, out of role ...). They can't tell whether an answer is any good: an NPC that ignores chatter and says "Aye." to
+everything else gets 65%. So read the conversations too (show). They are in tools/npc_scenarios.py. The live Mantella,
+its settings and the NPCs' memories are not touched: the copies have their own folder, port, voice slots and temp folder
 under .work/npc-playtest.
 
   python -I tools/npc_playtest.py run NAME [--quick] [--settings repo|old|FILE.json] [--only guard,lore] [--repeat 2] [--copies 4]
@@ -14,6 +16,8 @@ under .work/npc-playtest.
 
 --settings  repo: what mantella_mirror.py setup-host writes now (default); old: what it wrote before the 2026-12-23
             changes; or a JSON file {"base": "repo", "LLM": {...}} that changes some of them.
+--fixes     the folder with the project's fixes for Mantella.exe, if not modlist/patches/mantella/coop_mantella; --no-fixes: none.
+            With --settings old there are none unless you name a folder.
 --quick     no Mantella and no voices: tools/npc_quick.py asks Ollama itself. For trying prompts; the real one decides.
 A run keeps to typed lines, so it says nothing about the microphone. It needs Ollama, but not the game.
 Standard library only.
@@ -62,26 +66,11 @@ WORK = PROJECT / ".work" / "npc-playtest"
 FIRST_PORT = 5090  # copies use 5090, 5091 ... on 127.0.0.1; the live Mantella has 4999
 PLAYER = "Aldric"
 
-# What setup-host wrote until 2026-12-23. Kept so a new run can always be compared with the old settings.
-OLD_SETTINGS: dict[str, dict[str, str]] = {
-    "LLM": {
-        "llm_api": "http://127.0.0.1:11434/v1",
-        "model": "mantella-qwen3.5-9b",
-        "custom_token_count": "8192",
-        "llm_params": json.dumps({"max_tokens": 250, "stop": ["#"], "reasoning_effort": "none"}),
-    },
-    "TTS": {"tts_service": "Piper", "lip_generation": "Lazy", "fast_response_mode": "False"},
-    "Actions": {"disabled_actions": "AbsolveCrime, AddToConversation, Brawl, CancelTravel, CastSpell, CheckDirections, "
-                                    "CollectIngredients, Emote, Follow, Inventory, LeadTo, Look, Loot, MoveTo, ReportCrime, "
-                                    "ShareConversation, Teleport, TravelTo, Unfollow, Wait"},
-}
-
-
 def load_settings(which: str) -> dict[str, dict[str, str]]:
     if which == "repo":
         return {s: dict(kv) for s, kv in mm.MANTELLA_SETTINGS.items()}
     if which == "old":
-        return {s: dict(kv) for s, kv in OLD_SETTINGS.items()}
+        return {s: dict(kv) for s, kv in mm.RELEASED.items()}
     data = json.loads(Path(which).read_text(encoding="utf-8"))
     out = load_settings(data.pop("base", "repo"))
     for section, kv in data.items():
@@ -203,6 +192,10 @@ class Copy:
         self.process = subprocess.Popen([str(self.soft / "Mantella.exe")], cwd=self.soft, env=env, stdin=subprocess.DEVNULL,
                                         stdout=out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
 
+    def loaded(self) -> list[str]:
+        """The project's fixes that this Mantella says it runs with."""
+        return sorted(set(re.findall(r"Co-op fix on: (\w+)", self.log.read_text(encoding="utf-8", errors="replace")))) if self.log.exists() else []
+
     def wait_ready(self, seconds: float = 90) -> None:
         until = time.time() + seconds
         while time.time() < until:
@@ -212,6 +205,8 @@ class Copy:
                 if self.post({"mantella_request_type": "mantella_initialize"}, 5).get("mantella_reply_type") == "mantella_init_completed":
                     if not self.quiet.exists():
                         raise SystemExit("this Mantella did not load the part that keeps it silent: stopped")
+                    if self.fixes and (missing := {p.stem for p in self.fixes.glob("*.py")} - {"__init__", *self.loaded()}):
+                        raise SystemExit(f"this Mantella runs without some of the project's fixes ({', '.join(sorted(missing))}): see {self.log}")
                     return
             except OSError:
                 time.sleep(0.5)
@@ -276,7 +271,7 @@ class Talk:
 
     def __init__(self, copy: Copy, sc: ns.Scenario, world: str):
         self.copy, self.sc, self.world = copy, sc, world
-        self.combat, self.hour, self.slot, self.over = False, sc.hour, 1, False
+        self.combat, self.hour, self.slot, self.over, self.cut_in = False, sc.hour, 1, False, False
         self.enemy = any(n.enemy for n in sc.npcs)
 
     def scene(self, events: tuple[str, ...] = (), first: bool = False) -> dict:
@@ -303,7 +298,9 @@ class Talk:
         if s.hour is not None:
             self.hour = s.hour
         t0 = time.time()
-        r = self.copy.post({"mantella_request_type": "mantella_player_input", "mantella_player_input": s.text, **self.scene(s.events)})
+        r = self.copy.post({"mantella_request_type": "mantella_player_input", "mantella_player_input": s.text,
+                            **self.scene(s.events + ns.CUT_IN * self.cut_in)})
+        self.cut_in = False
         if r.get("mantella_reply_type") == "mantella_npc_action":
             turn = self.empty(s)
             turn["actions"] = names(r["mantella_npc_action"].get("mantella_actor_actions", []))
@@ -333,6 +330,7 @@ class Talk:
                     self.end()
                     break
                 if s.cut_after and len(turn["lines"]) >= s.cut_after:
+                    self.cut_in = True
                     break  # the player talks over the rest
             elif kind == "mantella_npc_action":
                 turn["actions"] += names(r["mantella_npc_action"].get("mantella_actor_actions", []))
@@ -419,11 +417,12 @@ def cmd_run(a) -> int:
         overrides.mkdir(parents=True, exist_ok=True)
         (overrides / mm.CHARACTER_FILE).write_text(mm.characters_text(), encoding="ascii")
     fixes = Path(a.fixes) if a.fixes else Path(__file__).resolve().parents[1] / "modlist" / "patches" / "mantella" / "coop_mantella"
-    if a.settings == "old" or not (fixes / "__init__.py").exists():
+    if a.no_fixes or (a.settings == "old" and not a.fixes):
         fixes = None
+    elif not a.quick and not (fixes / "__init__.py").exists():
+        raise SystemExit(f"{fixes} has no __init__.py, which loads the project's fixes into Mantella.exe. Name another folder with --fixes, or say --no-fixes")
     copies = [nq.Engine(settings, SOFTWARE, overrides) if a.quick else Copy(i, settings, a.lips, overrides, fixes) for i in range(count)]
-    if a.settings == "old":
-        nq.Engine.forget = False
+    nq.Engine.forget = fixes is not None
     results, lock, t0 = [], threading.Lock(), time.time()
 
     def worker(c) -> None:
@@ -459,6 +458,8 @@ def cmd_run(a) -> int:
             c.start()
         for c in private:
             c.wait_ready()
+        on = ["as in chatter.py (quick)"] * nq.Engine.forget if a.quick else copies[0].loaded()
+        print(f"fixes: {', '.join(on) or 'none'}", flush=True)
         threads = [threading.Thread(target=worker, args=(c,)) for c in copies]
         for t in threads:
             t.start()
@@ -470,7 +471,7 @@ def cmd_run(a) -> int:
             c.stop()
     order = [s.id for s in ns.ALL]
     results.sort(key=lambda r: (order.index(r["scenario"]), r["rep"]))
-    data = {"name": a.name, "when": dt.datetime.now().isoformat(timespec="seconds"), "settings": settings, "copies": count, "talks": results}
+    data = {"name": a.name, "when": dt.datetime.now().isoformat(timespec="seconds"), "settings": settings, "fixes": on, "copies": count, "talks": results}
     path = run_path(a.name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -612,7 +613,8 @@ def high(values: list[float]) -> float:
 
 
 def print_table(run_names: list[str]) -> None:
-    got = {n: score(json.loads(run_path(n).read_text(encoding="utf-8"))) for n in run_names}
+    runs = {n: json.loads(run_path(n).read_text(encoding="utf-8")) for n in run_names}
+    got = {n: score(run) for n, run in runs.items()}
     width = max(12, *(len(n) for n in run_names)) + 2
 
     def row(label: str, value) -> None:
@@ -631,6 +633,9 @@ def print_table(run_names: list[str]) -> None:
     for sc in ns.ALL:
         if any(sc.id in g["per"] for g in got.values()):
             row(sc.id, lambda g: "{}/{}".format(*g["per"][sc.id]) if sc.id in g["per"] else "-")
+    print()
+    for n, run in runs.items():
+        print(f"{n}: {run['when'][:16].replace('T', ' ')}, fixes in Mantella.exe: {', '.join(run['fixes']) or 'none' if 'fixes' in run else 'not noted'}")
 
 
 def cmd_score(a) -> int:
@@ -690,7 +695,8 @@ def cmd_ears(a) -> int:
         # An ignored line stays in the talk without an answer, so the next real one is read together with it
         ignored = [{"role": "user", "content": name + x} for x in lists["chatter"][:2] + lists["scrap"][:1]]
         for kind, lines, more in (*((k, x, []) for k, x in lists.items()), ("after", lists["real"][::2], ignored)):
-            jobs += [(sc.id, kind, x, [{"role": "system", "content": talk.system}, *history, *more, {"role": "user", "content": name + x}]) for x in lines]
+            jobs += [(sc.id, kind, x, [{"role": "system", "content": talk.system}, *history, *more,
+                                       {"role": "user", "content": ("(Interrupting...) " if i % 4 else "") + name + x}]) for i, x in enumerate(lines)]
 
     jobs = [j for j in jobs if not a.kind or j[1] == a.kind]
 
@@ -785,6 +791,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--api", help="another Ollama for this run, for example http://127.0.0.1:11500/v1")
     s.add_argument("--lips", action="store_true", help="also make lip files")
     s.add_argument("--fixes", help="folder with the co-op fixes for Mantella.exe, instead of the project's own")
+    s.add_argument("--no-fixes", action="store_true", help="Mantella.exe as it is, without the project's fixes")
     s.add_argument("--overrides", help="folder with character files to use instead of the project's own")
     s.set_defaults(fn=cmd_run)
     s = sub.add_parser("score", help="compare runs")

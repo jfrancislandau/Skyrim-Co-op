@@ -4,6 +4,8 @@ The microphone also hears the players talk to each other. The project's prompt (
 answer that with nothing but a note, "(Name now says ..., not for me)", which nobody hears. Mantella keeps the words all
 the same, so the model reads them again with your next question, sometimes takes both for chatter, and the NPC may
 remember them as part of the talk. Now they are left out of what the model reads, of the memories and of the talk's log.
+What happened in the game meanwhile (a fight, nightfall) reaches the NPC once, with your next words, whoever they were for.
+It is kept, and comes with the next words that are for the NPC.
 
 Now and then the model stops after its note although the words were for the NPC, or takes your last words for the ones
 before. Nothing has been said aloud by then, so it is asked once more.
@@ -11,6 +13,7 @@ before. Nothing has been said aloud by then, so it is asked once more.
 The note repeats your words, and Mantella counted its sentences as part of the answer, which has 4 at most. After you said
 three sentences in one go the NPC had nothing left to answer with. Now only what is said aloud counts.
 """
+import copy
 import logging
 import re
 
@@ -24,7 +27,38 @@ from src.llm.sentence_content import SentenceTypeEnum
 NOTE = re.compile(r"\s*(?:[^\n(:]{1,40}:\s*)?\([^)]*,\s*n\s*")
 ONLY_NOTE = re.compile(r"\s*(?:[^\n(:]{1,40}:\s*)?\([^)]*\)?\s*")
 
+EVENTS = "_UserMessage__ingame_events"   # what happened in the game since the player's last words
+MOST_EVENTS = 5   # with one line, like Mantella's own setting; the newest stay
+INTERRUPTING = "Interrupting..."   # an event too: these words cut the NPC off. Says nothing about the next ones
+
 log = logging.getLogger("Mantella")
+
+
+class OnlyEvents(UserMessage):
+    """What happened in the game while the player said something that was not for the NPC."""
+    def get_formatted_content(self) -> str:
+        return self.get_ingame_events_text().strip()
+
+
+def without_ignored(messages: list) -> list:
+    """The talk without the words that were not for the NPC. What happened meanwhile moves to the player's next words."""
+    talk, waiting, ignored = [], [], None
+    for m in messages:
+        if getattr(m, "not_for_npc", False):
+            waiting, ignored = waiting + [e for e in getattr(m, EVENTS) if e != INTERRUPTING], m
+        elif waiting and isinstance(m, UserMessage):
+            m, own = copy.copy(m), getattr(m, EVENTS)
+            setattr(m, EVENTS, (waiting + own)[-max(MOST_EVENTS, len(own)):])
+            waiting = []
+            talk.append(m)
+        else:
+            talk.append(m)
+    if waiting:   # the talk ended before the player spoke to the NPC again
+        rest = copy.copy(ignored)
+        rest.__class__ = OnlyEvents
+        setattr(rest, EVENTS, waiting[-MOST_EVENTS:])
+        talk.append(rest)
+    return talk
 
 
 def unsure(said: str, heard: str) -> bool:
@@ -60,7 +94,7 @@ def apply() -> None:
 
     def without_chatter(name: str) -> None:
         whole = getattr(message_thread, name)
-        setattr(message_thread, name, staticmethod(lambda messages: whole([m for m in messages if not getattr(m, "not_for_npc", False)])))
+        setattr(message_thread, name, staticmethod(lambda messages: whole(without_ignored(messages))))
 
     ClientBase.streaming_call = streaming_call
     max_count_sentences_parser.modify_sentence_content = count_spoken

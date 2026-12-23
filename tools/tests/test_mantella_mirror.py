@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -14,9 +15,11 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.dont_write_bytecode = True   # a cache file next to the script would hold this PC's folder names
 NEW = Path(__file__).resolve().parents[1] / "mantella_mirror.py"
 OLD = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 SLOT = "MantellaDi_MantellaDialogu_00001D8B_1.wav"
@@ -24,13 +27,31 @@ SLOT2 = "MantellaDi_MantellaDialogu_0018B644_1.wav"
 VOICE = Path("MO2/mods/Mantella/Sound/Voice/Mantella.esp/MantellaVoice00")
 EXE = Path("MO2/mods/Mantella/SKSE/Plugins/MantellaSoftware/Mantella.exe")
 HIDDEN = EXE.with_name("Mantella.exe.mohidden")
+PAGE = Path(__file__).with_name("mantella_settings_page.ini")  # part of a config.ini that Mantella 0.14 saved itself, from the released settings
+REAL_OLLAMA = "127.0.0.1:11434"
+standin = {"address": "", "asked": []}  # every script copy talks to this instead of this PC's own Ollama
 procs: list[subprocess.Popen] = []
+
+
+class NoOllama(http.server.BaseHTTPRequestHandler):
+    """An Ollama that does nothing, and remembers what it was asked."""
+    def log_message(self, *a): pass
+    def do_GET(self):
+        standin["asked"].append(self.path)
+        self.send_error(503)
+    do_POST = do_GET
+
+
+def copy_script(script: Path, to: Path) -> None:
+    code = script.read_text(encoding="utf-8")
+    assert REAL_OLLAMA in code and standin["address"]
+    to.write_text(code.replace(REAL_OLLAMA, standin["address"]), encoding="utf-8")
 
 
 def install(root: Path, name: str, script: Path, friend: bool, server_password: str | None = None, voices: bool = False) -> Path:
     d = root / name
     (d / "tools").mkdir(parents=True)
-    shutil.copy2(script, d / "tools" / "mantella_mirror.py")
+    copy_script(script, d / "tools" / "mantella_mirror.py")
     (d / VOICE).mkdir(parents=True)
     (d / EXE).parent.mkdir(parents=True)
     (d / EXE).write_bytes(b"exe")
@@ -289,33 +310,13 @@ def voices_setup(root: Path) -> None:
     assert ("/api/create", {"model": "mantella-qwen3.5-9b", "from": "qwen3.5:9b", "parameters": {"num_ctx": m.OLLAMA_CTX}, "stream": False}) in state["calls"]
     cfg = (d / "Documents" / "My Games" / "Mantella" / "config.ini").read_text()
     assert "fast_response_mode = False" in cfg and "mantella-qwen3.5-9b" in cfg
-    # Before every game start: values that a project update changed get here, the player's own stay
     ini = d / "Documents" / "My Games" / "Mantella" / "config.ini"
-    people = ini.parent / "data" / "Skyrim" / "character_overrides" / m.CHARACTER_FILE
-    assert people.exists() and json.loads(people.read_text(encoding="cp1252"))[0]["name"], "Mantella reads this file without naming an encoding"
-    code, out = run("backend")
-    assert code == 0 and "updated" not in out, out
-    m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"] = "2"    # an update of the project ...
-    m.MANTELLA_SETTINGS["Prompts"]["memory_prompt"] = '"Remember \\# 50%% of it."'
-    ours = "max_response_sentences_multi = " + m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_multi"]
-    assert ours in cfg, cfg
-    ini.write_text(ini.read_text().replace(ours, "max_response_sentences_multi = 9")   # ... and one by the player
-                   .replace("[TTS]", "[TTS]\nnumber_words_tts = 5"), newline="")
-    people.write_text("[]")
-    state["ctx"] = 8192
-    code, out = run("backend")
-    cfg = ini.read_text()
-    assert code == 0 and "max_response_sentences_single, memory_prompt, coop_helgen.json" in out and "8192 -> 16384" in out, out
-    assert "max_response_sentences_single = 2" in cfg and '= "Remember \\# 50%% of it."' in cfg, cfg
-    assert "max_response_sentences_multi = 9" in cfg and "number_words_tts = 5" in cfg and people.read_text() == m.characters_text()
-    assert state["calls"][-1] == ("/api/create", {"model": "mantella-qwen3.5-9b", "from": "mantella-qwen3.5-9b", "parameters": {"num_ctx": 16384}, "stream": False})
-    state["ctx"] = 16384
-    (d / ".work" / "mantella_settings.json").unlink()                    # set up before the project kept this record
-    ini.write_text(ini.read_text().replace("max_response_sentences_multi = 9", "max_response_sentences_multi = 12"), newline="")
-    code, out = run("backend")
-    assert "max_response_sentences_multi" in out and ours in ini.read_text(), out
-    print("ok - an update of the settings reaches a PC that is already set up, and the player's own choices stay")
+    settings_updates(d, m, ini, state, run)
     (d / EXE).rename(d / EXE.with_name("Mantella.exe.mohidden"))
+    state["ctx"] = 8192
+    code, out = run("check")
+    assert code == 1 and "room for 8192 tokens and Mantella counts on 16384" in out, out
+    state["ctx"] = 16384
     code, out = run("check", "--reply")
     assert code == 0 and "hidden until the next Play" in out and "100% on the GPU" in out and "all good" in out, out
     state["vram"] = 3_000_000_000
@@ -323,6 +324,106 @@ def voices_setup(root: Path) -> None:
     assert code == 1 and "56% on the GPU" in out, out                  # part of the model runs on the CPU: too slow
     srv.shutdown()
     print("ok - voices setup: download, config, ready mark, and a check that the model fits the GPU")
+
+
+def settings_updates(d: Path, m, ini: Path, state: dict, run) -> None:
+    """Before every game start: what an update of the project changed gets into config.ini, what the person chose stays."""
+    record, people = d / ".work" / "mantella_settings.json", ini.parent / "data" / "Skyrim" / "character_overrides" / m.CHARACTER_FILE
+    now = lambda: m.read_mantella_config()
+    ours = {s: dict(kv) for s, kv in m.MANTELLA_SETTINGS.items()}
+    assert people.exists() and json.loads(people.read_text(encoding="cp1252"))[0]["name"], "Mantella reads this file without naming an encoding"
+    code, out = run("backend")
+    assert code == 0 and "updated" not in out, out
+
+    # an update of the project, on a PC whose person has changed two settings
+    m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"] = "2"
+    m.MANTELLA_SETTINGS["Prompts"]["memory_prompt"] = '"Remember \\# 50%% of it."'
+    everybody = m.MANTELLA_CHARACTERS
+    m.MANTELLA_CHARACTERS = (*everybody, {**everybody[0], "name": "Test"})
+    multi = "max_response_sentences_multi = " + ours["LLM"]["max_response_sentences_multi"]
+    before = ini.read_text()
+    assert multi in before
+    ini.write_text(before.replace(multi, "max_response_sentences_multi = 9").replace("[TTS]", "[TTS]\nnumber_words_tts = 5"), newline="")
+    before = ini.read_bytes()
+    state["ctx"] = 8192
+    code, out = run("backend")
+    cfg = ini.read_text()
+    assert code == 0 and "updated: max_response_sentences_single, memory_prompt, coop_helgen.json" in out and "8192 -> 16384" in out, out
+    assert "max_response_sentences_single = 2" in cfg and '= "Remember \\# 50%% of it."' in cfg, cfg
+    assert "max_response_sentences_multi = 9" in cfg and "number_words_tts = 5" in cfg and people.read_text() == m.characters_text()
+    assert ini.with_name("config.ini.before-update").read_bytes() == before
+    assert state["calls"][-1] == ("/api/create", {"model": "mantella-qwen3.5-9b", "from": "mantella-qwen3.5-9b", "parameters": {"num_ctx": 16384}, "stream": False})
+    state["ctx"] = 16384
+    m.MANTELLA_CHARACTERS = everybody
+    m.MANTELLA_SETTINGS.update({s: dict(kv) for s, kv in ours.items()})
+    run("backend")
+
+    def saved_by_the_page(chosen: dict[str, str] = {}) -> None:
+        """config.ini as the settings page leaves it: Mantella's default for everything nobody has set."""
+        text = PAGE.read_bytes().decode("utf-8").replace("MOD_DIR", str(m.MOD_DIR)).replace(f"http://{REAL_OLLAMA}/v1", m.OLLAMA + "/v1")
+        for k, v in chosen.items():
+            text, n = re.subn(rf"(?m)^{k} = .*?(?=\r?$)", lambda _: f"{k} = {v}", text)
+            assert n == 1, k
+        ini.write_bytes(text.encode("utf-8"))
+
+    def differs() -> set[str]:
+        return {k for s, kv in m.MANTELLA_SETTINGS.items() for k, v in kv.items() if not m.same(now()[s].get(k), v)}
+
+    # the first Play after the update: no PC has a record of what was written yet
+    released = {s: {**kv, **({"llm_api": m.OLLAMA + "/v1"} if s == "LLM" else {})} for s, kv in m.RELEASED.items()}
+    m.RELEASED.update(released)
+    chosen = {"lip_generation": "Disabled", "max_response_sentences_single": "12"}
+    for what, write in (("as setup-host left it", lambda: ini.write_text(m.patch_ini("", released), newline="")), ("saved by the page", saved_by_the_page)):
+        write()
+        record.unlink()
+        people.unlink()
+        code, out = run("backend")
+        assert not differs() and people.exists(), (what, differs())
+        assert m.plain(now()["Prompts"]["skyrim_prompt"]) == m.PROMPT_SINGLE and "ot for me)" in now()["LLM"]["llm_params"]
+    for what, write in (("not saved by the page", lambda: ini.write_text(m.patch_ini(m.patch_ini("", released), {"TTS": {"lip_generation": "Disabled"}, "LLM": {
+                         "max_response_sentences_single": "12"}}), newline="")), ("saved by the page", lambda: saved_by_the_page(chosen))):
+        write()
+        record.unlink()
+        code, out = run("backend")
+        assert differs() == set(chosen) and "max_response_sentences_single" not in out, (what, differs(), out)
+        code, out = run("backend")
+        assert "updated" not in out and differs() == set(chosen), out
+
+    # the page has saved our own settings, in its own spelling: later updates still arrive, and what the person then chose stays
+    saved_by_the_page({**{k: v.replace("#", "\\#") if k == "llm_params" else v for kv in ours.values() for k, v in kv.items()}, "lip_generation": "Lazy"})
+    assert "\\#" in now()["LLM"]["llm_params"] and differs() == {"lip_generation"}
+    code, out = run("check")
+    assert "llm_params" not in out and "lip_generation = 'Lazy'" in out, out
+    params = json.dumps({**json.loads(ours["LLM"]["llm_params"]), "temperature": 0.1})
+    m.MANTELLA_SETTINGS["LLM"]["llm_params"] = params
+    m.MANTELLA_SETTINGS["TTS"]["number_words_tts"] = "4"   # a setting the project had never written before
+    code, out = run("backend")
+    assert "updated: llm_params, number_words_tts" in out and now()["LLM"]["llm_params"] == params and differs() == {"lip_generation"}, out
+    del m.MANTELLA_SETTINGS["TTS"]["number_words_tts"]
+    m.MANTELLA_SETTINGS["LLM"]["llm_params"] = ours["LLM"]["llm_params"]
+    run("backend")
+
+    # the way back in MANTELLA.md: put the old file back and delete the character file. The next Play leaves it so
+    ini.write_text(m.patch_ini("", released), newline="")
+    people.unlink()
+    code, out = run("backend")
+    assert "updated" not in out and not people.exists() and "Prompts" not in now() and "16384 -> 8192" in out, out
+    assert run("setup-host")[0] == 0 and not differs() and people.exists()
+
+    # Ollama wasn't running when Play was clicked: the relay fits the model before it loads it
+    m.mantella_model = lambda: m.OLLAMA_MODEL
+    state["ctx"] = 8192
+    state["calls"].clear()
+    stopped = threading.Event()
+    t = threading.Thread(target=m.keep_warm, args=(stopped,), daemon=True)
+    t.start()
+    wait("the relay loads the model", lambda: any(p == "/api/generate" for p, _ in state["calls"]))
+    stopped.set()
+    t.join(10)
+    paths = [p for p, _ in state["calls"]]
+    assert paths.index("/api/create") < paths.index("/api/generate"), paths
+    state["ctx"] = 16384
+    print("ok - an update of the settings reaches a PC that is already set up, also after Mantella's own page has saved, and the person's choices stay")
 
 
 def other_copy(root: Path) -> None:
@@ -347,9 +448,21 @@ def real_settings() -> dict[str, tuple]:
     return {str(f): (f.stat().st_mtime_ns, f.stat().st_size) for f in files}
 
 
+def real_model() -> list | None:
+    """The models of this PC's own Ollama, only read. None: it isn't running."""
+    try:
+        with urllib.request.urlopen(f"http://{REAL_OLLAMA}/api/tags", timeout=5) as r:
+            return sorted((x["name"], x["digest"], x["modified_at"]) for x in json.load(r)["models"])
+    except (OSError, ValueError):
+        return None
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="mirror-test-"))
-    mine = real_settings()
+    mine, models = real_settings(), real_model()
+    ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), NoOllama)
+    threading.Thread(target=ollama.serve_forever, daemon=True).start()
+    standin["address"] = f"127.0.0.1:{ollama.server_port}"
     try:
         with ThreadPoolExecutor(4) as pool:
             tests = [one_mantella, both_mantellas, held_line, saved_and_refused, backend, other_copy] + ([older_versions] if OLD else [])
@@ -357,7 +470,10 @@ def main() -> int:
                 f.result()
         voices_setup(root)
         assert real_settings() == mine, "a test changed this PC's own Mantella settings"
+        assert not standin["asked"], f"only the voices setup needs Ollama, but a test asked for {standin['asked']}"
+        assert models is None or real_model() in (models, None), "a test changed a model of this PC's own Ollama"
     finally:
+        ollama.shutdown()
         stop(*[p for p in procs if p.poll() is None])
         shutil.rmtree(root, ignore_errors=True)
     print("all passed")

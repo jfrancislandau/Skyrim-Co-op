@@ -327,6 +327,19 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
 }
 
 
+# What setup-host wrote in every release until this PC began to keep its own record (SETTINGS_STATE). Never changes again.
+RELEASED: dict[str, dict[str, str]] = {
+    "Game": {"game": "Skyrim", "skyrim_mod_folder": str(MOD_DIR)},
+    "LLM": {"llm_api": "http://127.0.0.1:11434/v1", "model": "mantella-qwen3.5-9b", "custom_token_count": "8192",
+            "llm_params": '{"max_tokens": 250, "stop": ["#"], "reasoning_effort": "none"}'},
+    "TTS": {"tts_service": "Piper", "lip_generation": "Lazy", "fast_response_mode": "False"},
+    "Actions": {"disabled_actions": "AbsolveCrime, AddToConversation, Brawl, CancelTravel, CastSpell, CheckDirections, CollectIngredients, Emote, "
+                                    "Follow, Inventory, LeadTo, Look, Loot, MoveTo, ReportCrime, ShareConversation, Teleport, TravelTo, Unfollow, Wait"},
+    "Startup": {"auto_launch_ui": "False"},
+    "Other": {"port": "4999"},
+}
+
+
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S ") + msg, flush=True)
 
@@ -791,9 +804,11 @@ def keep_warm(stop: threading.Event) -> None:
     if not model:
         log("keep-warm off: Mantella is not set to a local Ollama model")
         return
-    first = True
+    first, failed = True, False
     while not stop.is_set():
         try:
+            if first:
+                fit_model()   # not done before the game if Ollama wasn't running yet
             was_loaded = model_loaded(model)
             t0 = time.time()
             ollama_request("/api/generate", {"model": model, "keep_alive": "10m"})
@@ -803,10 +818,12 @@ def keep_warm(stop: threading.Event) -> None:
                 log(f"Ollama had dropped {model}; loaded it again ({time.time() - t0:.1f} s)")
             if first or not was_loaded:
                 warm_up(model)
-            first = False
+            first = failed = False
         except (OSError, ValueError) as e:
-            log(f"Ollama keep-warm failed: {e} (is Ollama running?)")
-        stop.wait(240)
+            if not failed:
+                log(f"Ollama keep-warm failed: {e} (is Ollama running?)")
+            failed = True
+        stop.wait(15 if first else 240)
     try:
         ollama_request("/api/generate", {"model": model, "keep_alive": 0}, timeout=10)
         log(f"unloaded {model} from the GPU")
@@ -1086,15 +1103,14 @@ def update_mantella() -> None:
 
     config.ini is outside the project folder, one for the whole PC. A second copy of the project (a test, a worktree) must
     leave it and the model alone: only setup-host makes them belong to another folder."""
-    ours, theirs = MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"], read_mantella_config().get("Game", {}).get("skyrim_mod_folder", "")
-    if os.path.normcase(os.path.normpath(theirs)) != os.path.normcase(os.path.normpath(ours)):
+    if not settings_are_ours():
+        theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder")
         print(f"Mantella's settings belong to another folder ({theirs or 'none'}) and stay as they are. setup-host changes that.")
         return
     try:
         if changed := write_mantella_settings(everything=False):
             print("Mantella settings updated: " + ", ".join(changed))
-        if read_mantella_config().get("LLM", {}).get("model") == OLLAMA_MODEL:
-            fit_context()
+        fit_model()
     except OSError as e:
         print(f"Could not update Mantella's settings: {e}")
 
@@ -1168,21 +1184,60 @@ def mantella_config_path() -> Path:
     return mantella_user_folder() / "config.ini"
 
 
+def parse_config(text: str) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """The values in a config.ini, and Mantella's own defaults, which its settings page writes above each value as a comment."""
+    values: dict[str, dict[str, str]] = {}
+    defaults: dict[str, dict[str, str]] = {}
+    section, key, note = "", None, None   # note: the lines of the default; None: no comment above this value
+    for line in text.splitlines():
+        if m := re.match(r"\[(.+)\]\s*$", line):
+            section, key, note = m[1], None, None
+            values.setdefault(section, {})
+        elif line.startswith(";"):
+            key = None
+            if m := re.match(r";   default = ?(.*)", line):
+                note = [m[1]]
+            else:
+                note = note + [line[4:]] if note else []
+        elif section and (m := re.match(r"([A-Za-z0-9_]+)\s*=\s*(.*)$", line)):
+            key = m[1]
+            values[section][key] = m[2].strip()
+            if note is not None:
+                defaults.setdefault(section, {})[key] = "\n".join(note)
+            note = None
+        elif key and line[:1] in (" ", "\t") and line.strip():
+            values[section][key] += "\n" + line.strip()
+        elif not line.strip():
+            note = None
+    return values, defaults
+
+
 def read_mantella_config() -> dict[str, dict[str, str]]:
-    out: dict[str, dict[str, str]] = {}
     p = mantella_config_path()
-    if not p.exists():
-        return out
-    section = None
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"\[(.+)\]\s*$", line)
-        if m:
-            section = out.setdefault(m.group(1), {})
-            continue
-        m = re.match(r"([A-Za-z0-9_]+)\s*=\s*(.*)$", line)
-        if m and section is not None:
-            section[m.group(1)] = m.group(2).strip()
-    return out
+    return parse_config(p.read_text(encoding="utf-8", errors="replace"))[0] if p.exists() else {}
+
+
+def plain(value: str | None):
+    """What a value says, however it is written: Mantella's settings page turns "#" into "\\#" and text with line breaks into JSON."""
+    if value is None:
+        return None
+    value = value.replace("\\#", "#").replace("%%", "%")
+    while isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return "\n".join(x.rstrip() for x in value.strip().splitlines())
+    return value
+
+
+def same(a: str | None, b: str | None) -> bool:
+    return plain(a) == plain(b)
+
+
+def settings_are_ours() -> bool:
+    """config.ini is one for the whole PC: does it belong to this copy of the project?"""
+    theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder", "")
+    return os.path.normcase(os.path.normpath(theirs)) == os.path.normcase(os.path.normpath(MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"]))
 
 
 def patch_ini(text: str, settings: dict[str, dict[str, str]]) -> str:
@@ -1256,17 +1311,44 @@ def pull_base_model() -> bool:
     return False
 
 
-def fit_context() -> None:
-    """A model made by an older version has a smaller context than config.ini now promises Mantella: write it again.
+def model_context() -> int | None:
+    """How many tokens Ollama gives the model. None: it doesn't say."""
+    now = re.search(r"^num_ctx\s+(\d+)", ollama_request("/api/show", {"model": OLLAMA_MODEL}, timeout=10).get("parameters", ""), re.M)
+    return int(now[1]) if now else None
+
+
+def fit_context(want: int = OLLAMA_CTX) -> None:
+    """A model made by an older version has another context than config.ini promises Mantella: write it again.
 
     That only rewrites Ollama's few lines about the model. Nothing is downloaded."""
     try:
-        now = re.search(r"^num_ctx\s+(\d+)", ollama_request("/api/show", {"model": OLLAMA_MODEL}, timeout=10).get("parameters", ""), re.M)
-        if now and int(now[1]) != OLLAMA_CTX:
-            ollama_request("/api/create", {"model": OLLAMA_MODEL, "from": OLLAMA_MODEL, "parameters": {"num_ctx": OLLAMA_CTX}, "stream": False})
-            print(f"Ollama model {OLLAMA_MODEL}: context {now[1]} -> {OLLAMA_CTX} tokens")
+        now = model_context()
+        if now and now != want:
+            ollama_request("/api/create", {"model": OLLAMA_MODEL, "from": OLLAMA_MODEL, "parameters": {"num_ctx": want}, "stream": False})
+            print(f"Ollama model {OLLAMA_MODEL}: context {now} -> {want} tokens", flush=True)
     except (OSError, ValueError) as e:
-        print(f"Ollama model {OLLAMA_MODEL}: could not check its context ({e})")
+        print(f"Ollama model {OLLAMA_MODEL}: could not check its context ({e})", flush=True)
+
+
+def fit_model() -> None:
+    """The project's own model gets the context that this project's config.ini promises Mantella."""
+    llm = read_mantella_config().get("LLM", {})
+    want = llm.get("custom_token_count", "")
+    if llm.get("model", "").split(":")[0] == OLLAMA_MODEL and want.isdigit() and settings_are_ours():
+        fit_context(int(want))
+
+
+def due(is_: str | None, was: str | None, new: str, default: str | None = None) -> bool:
+    """Does an update of the project change this setting? is_: its value now, was: what the project wrote last time.
+
+    Not if the person chose the value: then it is neither what was written nor, for a setting the project never wrote
+    before, Mantella's own default, which the settings page fills in everywhere. And not if a value that was written is
+    gone: then somebody put an older file back."""
+    if same(is_, new):
+        return False
+    if is_ is None:
+        return not same(was, new)
+    return same(is_, default if was is None else was)
 
 
 def write_mantella_settings(everything: bool) -> list[str]:
@@ -1276,27 +1358,37 @@ def write_mantella_settings(everything: bool) -> list[str]:
     changed, so a value the player changed in Mantella's own settings page stays."""
     p = mantella_config_path()
     text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
-    now, last = read_mantella_config(), load_state(SETTINGS_STATE)
+    now, defaults = parse_config(text)
+    record = load_state(SETTINGS_STATE)
+    last = record or RELEASED
     new: dict[str, dict[str, str]] = {}
     for section, kv in MANTELLA_SETTINGS.items():
         for k, v in kv.items():
             is_, was = now.get(section, {}).get(k), last.get(section, {}).get(k)
-            if is_ != v and (everything or not last or is_ is None or is_ == was):
+            if is_ is None and not record:
+                was = None   # an older setup-host may not have known this one: nobody took it out
+            if not same(is_, v) if everything else due(is_, was, v, defaults.get(section, {}).get(k)):
                 new.setdefault(section, {})[k] = v
     if new:
         p.parent.mkdir(parents=True, exist_ok=True)
         if text:
-            first = p.with_name("config.ini.before-coop")
-            (p.with_name("config.ini.before-update") if first.exists() else first).write_text(text, encoding="utf-8")
+            first = p.with_name("config.ini.before-coop")   # as it was before the first setup-host; the other: before the last change
+            (first if everything and not first.exists() else p.with_name("config.ini.before-update")).write_bytes(p.read_bytes())
         p.write_text(patch_ini(text, new), encoding="utf-8", newline="")
-    if last != MANTELLA_SETTINGS:
-        save_state(MANTELLA_SETTINGS, SETTINGS_STATE)
     people = mantella_user_folder() / "data" / "Skyrim" / "character_overrides" / CHARACTER_FILE
-    if not people.exists() or people.read_text(encoding="utf-8", errors="replace") != characters_text():
+    is_ = people.read_text(encoding="utf-8", errors="replace") if people.exists() else None
+    ours = {CHARACTER_FILE: text_id(characters_text())}
+    if is_ != characters_text() and (everything or due(is_ and text_id(is_), record.get("files", {}).get(CHARACTER_FILE), ours[CHARACTER_FILE])):
         people.parent.mkdir(parents=True, exist_ok=True)
         people.write_text(characters_text(), encoding="ascii")
         new.setdefault("", {})[CHARACTER_FILE] = ""
+    if record != (state := {**MANTELLA_SETTINGS, "files": ours}):
+        save_state(state, SETTINGS_STATE)
     return [k for kv in new.values() for k in kv]
+
+
+def text_id(text: str) -> str:
+    return "sha256 " + hashlib.sha256(text.encode()).hexdigest()
 
 
 def ensure_ollama_model(pull: bool = False) -> bool:
@@ -1377,7 +1469,7 @@ def cmd_check(a) -> int:
     for sec, kv in MANTELLA_SETTINGS.items():
         for k, want in kv.items():
             have = cfg.get(sec, {}).get(k)
-            if cfg and have != want and not (k == "skyrim_mod_folder"):
+            if cfg and not same(have, want) and k != "skyrim_mod_folder":
                 level = "PROBLEM" if k in ("fast_response_mode", "llm_api", "model") else "note   "
                 if level == "PROBLEM":
                     bad(f"[{sec}] {k} = {have!r}, expected {want!r}")
@@ -1390,6 +1482,10 @@ def cmd_check(a) -> int:
         model = cfg.get("LLM", {}).get("model", OLLAMA_MODEL)
         if any(n == model or n.split(":")[0] == model for n in models):
             print(f"  ok      Ollama up, model {model} present")
+            want = cfg.get("LLM", {}).get("custom_token_count", "")
+            if model.split(":")[0] == OLLAMA_MODEL and want.isdigit() and (have := model_context()) and have != int(want):
+                said = f"the model has room for {have} tokens and Mantella counts on {want}: start the game once while Ollama runs, or run setup-host"
+                bad(said) if have < int(want) else print(f"  note    {said}")
             if a.reply:
                 good, said = reply_test(model)
                 print(f"  ok      {said}") if good else bad(said)

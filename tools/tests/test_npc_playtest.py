@@ -37,6 +37,7 @@ def prompts() -> None:
         assert got == want, key
         used = {name for _, name, _, _ in string.Formatter().parse(got) if name is not None}
         assert used <= known, (key, used - known)
+        assert "%" not in got, "Mantella's settings page saves % so that Mantella can't start again"
         assert '"' not in got.split("# First, a note")[0].split("# How")[-1] or key == "memory_prompt", key
     stop = json.loads(ini["LLM"]["llm_params"])["stop"]
     for prompt, who in ((mm.PROMPT_SINGLE, "me"), (mm.PROMPT_MULTI, "us")):
@@ -66,6 +67,16 @@ def cutter() -> None:
     assert [x["who"] for x in two] == ["Alvor", "Sigrid"], two
     long = "(Aldric now says Hello. I'm new in town. Where can I find a bed?, for me) The Bannered Mare has beds for rent."
     assert text(long) == "The Bannered Mare has beds for rent." and nq.Cutter(["Hulda"], "Aldric", acts, "", 4, 3, count_silent=True).cut(long)[0] == []
+    # the project's own settings, in a Mantella without the fix that leaves the silent note out of the count
+    llm = mm.MANTELLA_SETTINGS["LLM"]
+    marks, most = llm.get("speech_start_indicators", '"'), {n: int(llm.get(f"max_response_sentences_{n}", 0)) for n in ("single", "multi")}
+    assert "leave my inn" in text(quoting, marks=marks), "speech_start_indicators: an NPC who quotes the player says only the quote"
+    talker = "(Aldric now says Hello there. I'm new in town. I came all the way from Riften. Where can I find a place to sleep?, for {}) "
+    answer = "The Bannered Mare has beds for rent. Ask for Hulda."
+    heard = nq.Cutter(["Hulda"], "Aldric", acts, marks, most["single"], 3, count_silent=True).cut(talker.format("me") + answer)[0]
+    assert " ".join(x["text"].strip() for x in heard) == answer, (most, heard)
+    heard = nq.Cutter(["Alvor", "Sigrid"], "Aldric", acts, marks, most["multi"], 3, count_silent=True).cut(talker.format("us") + "Alvor: We have no bed for you. Try the inn. Sigrid: It is just down the road.")[0]
+    assert [x["who"] for x in heard][-1] == "Sigrid" and len(heard) >= 2, (most, heard)
     print("ok - cutting a reply: notes and ignored words are silent and not counted, actions, two speakers")
 
 
@@ -87,6 +98,9 @@ def rules() -> None:
                                                        ["long answer to a scrap"], ["wrong action"]], bad
     for s in ns.ALL:
         assert s.lines and s.npcs, s.id
+    away = [x for s in ns.ALL for x in s.lines if x.kind in ("chatter", "scrap")]
+    assert len(away) / 2 < sum(x.events[-1:] == ns.CUT_IN for x in away) < len(away), "most of these words cut the NPC off, as in the real sessions"
+    assert ns.by_id("talkers,guard") == [*ns.by_id("guard"), *ns.TALKERS] and ns.by_id("fresh") == list(ns.FRESH)
     print(f"ok - rules: a good talk has no fault, each bad answer has its own; {len(ns.ALL)} scenarios")
 
 
@@ -99,18 +113,24 @@ def chatter() -> None:
 
     class Message:
         def __init__(self, text): self.text = text
-    class UserMessage(Message): pass
+        def get_formatted_content(self): return self.text
+    class UserMessage(Message):
+        def __init__(self, text, *events):
+            super().__init__(text)
+            self.__ingame_events = list(events)
+        def get_ingame_events_text(self): return "".join(f"({e})\n" for e in self.__ingame_events)
+        def get_formatted_content(self): return self.get_ingame_events_text() + self.text
     class AssistantMessage(Message): pass
     class message_thread:
         def __init__(self): self.all = []
         def get_last_message(self): return self.all[-1]
         def get_openai_messages(self): return message_thread.transform_to_openai_messages(self.all)
         @staticmethod
-        def transform_to_openai_messages(messages): return [m.text for m in messages]
+        def transform_to_openai_messages(messages): return [m.get_formatted_content() for m in messages]
         @staticmethod
-        def transform_to_dict_representation(messages): return "".join(m.text for m in messages)
+        def transform_to_dict_representation(messages): return "".join(m.get_formatted_content() for m in messages)
         @staticmethod
-        def transform_to_text(messages): return "".join(m.text for m in messages)
+        def transform_to_text(messages): return "".join(m.get_formatted_content() for m in messages)
     class ClientBase:
         async def streaming_call(self, messages, is_multi_npc, tools=None):
             self.read, self.asked = messages.get_openai_messages(), self.asked + 1
@@ -151,7 +171,7 @@ def chatter() -> None:
         assert counter.modify_sentence_content(s, None, None) == (s, None)
     assert counter.counted == 1, "only what is said aloud counts"
 
-    def say(text: str, *reply: str, stop_after: int | None = None, second: tuple[str, ...] = ()) -> list:
+    def say(text: str, *reply: str, stop_after: int | None = None, second: tuple[str, ...] = (), events: tuple[str, ...] = ()) -> list:
         async def go():
             out = []
             call = client.streaming_call(talk, False, tools=None)
@@ -161,7 +181,7 @@ def chatter() -> None:
                     await call.aclose()
                     break
             return out
-        talk.all.append(UserMessage(text))
+        talk.all.append(UserMessage(text, *events))
         client.reply, client.second, client.asked = [("content", r) for r in reply], [("content", r) for r in second], 0
         return asyncio.run(go())
 
@@ -180,11 +200,90 @@ def chatter() -> None:
     say("Where can I buy a sword?", "(A now says Who rules here, n", second=("(A now says Who rules here, n",))   # asked once more, not for ever
     say("My game froze.", "(A now says My game froze, n")
     assert client.asked == 1 and message_thread.transform_to_text(talk.all) == "Who rules here?"
-    print("ok - chatter fix: ignored words leave the talk and the memories, everything else stays, and a note without an answer is asked again")
+
+    # what happened in the game while the players talked to each other: once, with the next words for the NPC, or at the end of the talk
+    talk.all.clear()
+    fight, night = "Guard is now in combat!", "The conversation now takes place at night."
+    say("My game froze.", "(A now says My game froze, n", events=(fight, "Interrupting..."))
+    assert client.read == [f"({fight})\n(Interrupting...)\nMy game froze."], "the NPC still hears it as Mantella sent it"
+    assert message_thread.transform_to_text(talk.all) == f"({fight})", "the talk ends here: the memory keeps the fight, not the words"
+    say("Mine too.", "(A now says Mine too, n", events=(night,))
+    assert client.read == [f"({fight})\n({night})\nMine too."], client.read
+    for _ in range(2):   # the same each time it is read
+        say("What happens?", "(A now says What happens, for me) Bandits!", events=("It rains.",))
+        assert client.read[0] == f"({fight})\n({night})\n(It rains.)\nWhat happens?", client.read
+        assert message_thread.transform_to_dict_representation(talk.all[:3]) == client.read[0]
+    talk.all.clear()
+    for i in range(7):
+        say("Hm hm.", "(A now says Hm hm, n", events=(f"Event {i}.",))
+    say("Hello?", "Yes?")
+    assert client.read == ["".join(f"(Event {i}.)\n" for i in range(2, 7)) + "Hello?"], client.read
+    print("ok - chatter fix: ignored words leave the talk and the memories, what happened in the game stays, and a note without an answer is asked again")
+
+
+def answers() -> None:
+    """The safety net inside Mantella.exe: a line that can't be made ends the talk with a message instead of hanging."""
+    class SentenceContent:
+        def __init__(self, speaker, text, sentence_type, is_system_generated_sentence): self.speaker, self.text, self.sentence_type = speaker, text, sentence_type
+    class Sentence:
+        def __init__(self, content, voice_file, seconds, error_message=None): self.content, self.voice_file, self.error_message = content, voice_file, error_message
+    class ChatManager:
+        """Like Mantella's: an error while Piper speaks becomes a message, one with the finished file gets out."""
+        def __init__(self, *problems): self.problems, self.calls = list(problems), 0
+        def generate_sentence(self, content):
+            self.calls += 1
+            problem = self.problems.pop(0) if self.problems else None
+            if isinstance(problem, RuntimeError):
+                return Sentence(content, "", 0, f"Text-to-Speech Error: {problem}")
+            if problem:
+                raise problem
+            return Sentence(content, "line.wav", 1.0)
+
+    for name, members in (("src.llm.sentence", {"Sentence": Sentence}), ("src.llm.sentence_content", {"SentenceContent": SentenceContent}), ("src.output_manager", {"ChatManager": ChatManager})):
+        sys.modules[name] = types.ModuleType(name)
+        sys.modules[name].__dict__.update(members)
+    spec = importlib.util.spec_from_file_location("answers", PROJECT / "modlist" / "patches" / "mantella" / "coop_mantella" / "answers.py")
+    fix = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fix)
+    fix.apply()
+    fix.time = types.SimpleNamespace(sleep=lambda s: None)
+    fix.log.disabled = True
+    gone, spoken = FileNotFoundError("no such file"), RuntimeError("Mantella's sound file stays open")
+    for problems, calls, error in (((), 1, None), ((gone,), 2, None), ((gone,) * 9, 3, "Text-to-Speech Error: no such file"), ((spoken,) * 9, 1, "Text-to-Speech Error: Mantella's sound file stays open")):
+        manager = ChatManager(*problems)
+        got = manager.generate_sentence(SentenceContent("Hulda", "Come in.", "speech", False))
+        assert (manager.calls, got.error_message) == (calls, error) and got.content.text == "Come in.", (problems, manager.calls, got.error_message)
+    print("ok - answers fix: a line that can't be made is tried again and then ends the talk with a message; voice.py's own error isn't tried again")
+
+
+def quick_events() -> None:
+    """tools/npc_quick.py treats game events the same way, so its scores speak for Mantella."""
+    class Model(nq.Engine):
+        def __init__(self):
+            self.s, self.acts, self.memories, self.asked = {"max_count_events": "5"}, [], {}, []
+            self.people = types.SimpleNamespace(bio=lambda n: "A guard.")
+        def text(self, key, default=""): return "x"
+        def ask(self, messages, summary=False):
+            self.asked.append(messages[-1]["content"])
+            said = "" if summary else "(A now says it, n" if "froze" in messages[-1]["content"] else "(A now says it, for me) Aye."
+            return said, 0.1, 0.1
+
+    sc = ns.Scenario("x", "x", (ns.by_id("guard")[0].npcs[0],), ())
+    model = Model()
+    talk = nq.QuickTalk(model, sc, "w", "Aldric", {})
+    talk.start()
+    talk.say(ns.Say("My game froze.", "chatter", events=("Interrupting...",), combat=True))
+    talk.say(ns.Say("What now?"))
+    assert model.asked[-1] == "(Whiterun Guard is now in combat!) What now?", model.asked
+    talk.say(ns.Say("Who goes there?"))
+    talk.say(ns.Say("It froze again.", "chatter", combat=False))
+    talk.end()
+    assert "no longer in combat" in model.asked[-1] and "froze" not in model.asked[-1], model.asked[-1]
+    print("ok - the quick test keeps game events of ignored words too")
 
 
 def main() -> int:
-    for test in (prompts, cutter, rules, chatter):
+    for test in (prompts, cutter, rules, chatter, answers, quick_events):
         test()
     print("all passed")
     return 0

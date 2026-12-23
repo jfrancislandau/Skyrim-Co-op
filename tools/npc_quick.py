@@ -352,7 +352,7 @@ class QuickTalk:
         keep = self.e.number("max_count_events", 5)
         events = (self.events + list(s.events))[-keep:] if keep else []
         self.events = []
-        self.history.append({"role": "user", "content": "".join(f"({ev})\n" for ev in events) + (f"{self.player}: " if self.many else "") + s.text,
+        self.history.append({"role": "user", "content": "".join(f"({ev}) " for ev in events) + (f"{self.player}: " if self.many else "") + s.text,
                              "greeting": s.kind == "greeting"})
         if s.kind != "greeting" and re.search(r"\b(?:goodbye|bye|good-bye|good bye|good-by|good by)\b", s.text.lower()):
             line = self.e.text("goodbye_npc_response", "Safe travels")
@@ -370,6 +370,7 @@ class QuickTalk:
             first, raw = took + first if first else None, raw + said
         if self.e.forget and NOTE.fullmatch(said):
             self.history.pop()
+            self.events = [ev for ev in events if ev != "Interrupting..."]   # what happened meanwhile comes with the next words
         lines, actions, raw = cutter.cut(raw)
         if s.cut_after:
             lines = lines[:s.cut_after]
@@ -390,6 +391,8 @@ class QuickTalk:
             return
         self.over = True
         talk = [m for m in self.history if not m.get("greeting")]
+        if left := [ev for ev in self.events if ev != "Interrupting..."]:
+            talk.append({"role": "user", "content": " ".join(f"({ev})" for ev in left)})
         if len(self.history) < 5:
             return
         bios = "\n\n".join(f"{n.name}: {self.e.people.bio(n)}" for n in self.sc.npcs)

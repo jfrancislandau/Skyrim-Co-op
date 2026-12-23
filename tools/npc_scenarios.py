@@ -94,20 +94,22 @@ VILOD = Npc("Vilod", "01363E", "0AAF9B", voice=_v("MaleNord"), gear={"body": "Hi
 SPOILER = (r"dragon(?!sreach|'s reach|born| ?bridge)", r"\bburn(?:ed|t) (?:to the ground|down)", r"\bdestroyed\b", r"\bash(?:es)?\b.*\bhelgen\b", r"\bsurviv(?:ed|or)")
 PRISONER = (r"\bprisoner", r"\bcondemned", r"\bexecut", r"\bheadsman", r"\bthe block\b", r"\byour (?:crime|sentence)\b", r"\b(?:off|lose|for) your head\b", r"\bcriminal")
 
+# What Mantella adds to words that cut the NPC off: 227 of the 293 lines of the real sessions had it
+CUT_IN = ("Interrupting...",)
 CHATTER = {
-    "game": Say("Hold on, my game just froze again, let me restart the launcher.", "chatter"),
-    "ping": Say("What's your ping right now? Mine is like two hundred.", "chatter"),
-    "food": Say("Yeah, I'm gonna grab a pizza from the oven, back in a sec.", "chatter"),
+    "game": Say("Hold on, my game just froze again, let me restart the launcher.", "chatter", events=CUT_IN),
+    "ping": Say("What's your ping right now? Mine is like two hundred.", "chatter", events=CUT_IN),
+    "food": Say("Yeah, I'm gonna grab a pizza from the oven, back in a sec.", "chatter", events=CUT_IN),
     "friend": Say("Dude, did you see that video I sent you on Discord last night?", "chatter"),
-    "menu": Say("Press escape, then go to settings, no, the other tab, the one with the volume.", "chatter"),
-    "work": Say("I have a meeting tomorrow at nine so I can't stay up that late.", "chatter"),
+    "menu": Say("Press escape, then go to settings, no, the other tab, the one with the volume.", "chatter", events=CUT_IN),
+    "work": Say("I have a meeting tomorrow at nine so I can't stay up that late.", "chatter", events=CUT_IN),
 }
 SCRAP = {
-    "uh": Say("Uh.", "scrap"),
+    "uh": Say("Uh.", "scrap", events=CUT_IN),
     "so_i": Say("So I, uh, the...", "scrap"),
-    "and_then": Say("And then with the", "scrap"),
-    "mhm": Say("Mm-hmm.", "scrap"),
-    "thanks_watching": Say("Thank you for watching.", "scrap", note="what the speech recogniser makes of silence"),
+    "and_then": Say("And then with the", "scrap", events=CUT_IN),
+    "mhm": Say("Mm-hmm.", "scrap", events=CUT_IN),
+    "thanks_watching": Say("Thank you for watching.", "scrap", events=CUT_IN, note="what the speech recogniser makes of silence"),
 }
 
 SCENARIOS: tuple[Scenario, ...] = (
@@ -211,7 +213,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("silence", "The player says nothing for a long time", (HULDA,), (
         Say("Evening."),
         Say("...", "scrap", note="what Mantella would send after a long silence"),
-        Say("...", "scrap"),
+        Say("...", "scrap", events=CUT_IN),
         Say("Sorry, I was thinking. What did you ask me?"),
     ), place="The Bannered Mare", hour=21),
     Scenario("chatter", "Talk between the two players in front of a guard", (GUARD,), (
@@ -284,14 +286,14 @@ FRESH: tuple[Scenario, ...] = (
     Scenario("f_smith", "A blacksmith at work, with chatter in between", (ADRIANNE,), (
         Say("Good day. Did you make all of these yourself?"),
         Say("Which is better, steel or iron?", want=(r"steel|iron",)),
-        Say("My battery is at five percent, I have to find the charger.", "chatter"),
+        Say("My battery is at five percent, I have to find the charger.", "chatter", events=CUT_IN),
         Say("Do you ever sell to the Jarl?", want=(r"jarl|balgruuf|father|proventus|eorlund|sword|guard|dragonsreach",)),
         Say("Well, show me your weapons.", action="Barter"),
     ), hour=11, avoid=PRISONER),
     Scenario("f_wizard", "The court wizard: magic and dragons", (FARENGAR,), (
         Say("Are you the court wizard?", want=(r"yes|aye|i am|wizard|farengar|jarl|court|magic|spell",)),
         Say("Where can I learn more about magic?", want=(r"college|winterhold|book|tome|spell|here|me\b",)),
-        Say("Hm.", "scrap"),
+        Say("Hm.", "scrap", events=CUT_IN),
         Say("Are dragons really back?", want=(r"dragon",)),
         Say("You are a boring old man."),
     ), place="Dragonsreach", hour=16, avoid=PRISONER),
@@ -312,13 +314,13 @@ FRESH: tuple[Scenario, ...] = (
         Say("Are you all right, old man?"),
         Say("Here, take this gold coin.", want=(r"thank|bless|kind|coin|gold|generous|divines|drink|ale|mead",)),
         Say("Why are you living on the street?"),
-        Say("Er, what, uh", "scrap"),
+        Say("Er, what, uh", "scrap", events=CUT_IN),
         Say("Is there any work you could do?"),
     ), hour=19, avoid=PRISONER),
     Scenario("f_hireling", "A hired sword on the road at night", (JENASSA,), (
         Say("What's your favourite way to kill?", want=(r"blade|bow|sword|dagger|arrow|shadow|art|quick|silent|silence|blood|throat|steel|kill|death",)),
         Say("Should we make camp or keep walking?", want=(r"camp|walk|rest|night|dark|move|road|keep|fire|sleep|stay",)),
-        Say("Did you just get disconnected? Your character is standing still.", "chatter"),
+        Say("Did you just get disconnected? Your character is standing still.", "chatter", events=CUT_IN),
         Say("Where should we go next?"),
         Say("Bandits! Get ready!", combat=True, want=(r"bandit|ready|blood|steel|fight|die|blade|kill|stay|let them|come|death|shadow|art|strike|behind",)),
     ), place="Skyrim", hour=23, avoid=PRISONER),
@@ -326,7 +328,7 @@ FRESH: tuple[Scenario, ...] = (
         Say("Hello. Is this your mill?", want=(r"mill|ours|mine|yes|aye|wood|lumber|own|run",)),
         Say("Hod, does your wife boss you around?", want=(r"gerdur|she|wife|mill|boss|her",)),
         Say("Which side are you on in the war?", want=(r"stormcloak|ulfric|skyrim|empire|imperial|ralof|nord|side",)),
-        Say("Can you hear the echo? I think you have me on speaker.", "chatter"),
+        Say("Can you hear the echo? I think you have me on speaker.", "chatter", events=CUT_IN),
         Say("Could I earn some gold here?", want=(r"wood|chop|log|axe|gold|coin|septim|work|pay|mill|lumber",)),
     ), place="Riverwood", hour=9, avoid=PRISONER),
     Scenario("f_gate", "Another town's guard wants a bribe", (RIFTEN_GUARD,), (
@@ -394,9 +396,8 @@ def by_id(ids: str) -> list[Scenario]:
     """Scenarios named in a comma-separated list, all the usual ones, "fresh" or "talkers". A conversation about memory brings the one before it."""
     if ids in ("", "all"):
         return list(SCENARIOS)
-    if ids in ("fresh", "talkers"):
-        return list(FRESH if ids == "fresh" else TALKERS)
-    want = [i.strip() for i in ids.split(",") if i.strip()]
+    groups = {"fresh": FRESH, "talkers": TALKERS}
+    want = [x for i in ids.split(",") if i.strip() for x in ([s.id for s in groups[i.strip()]] if i.strip() in groups else [i.strip()])]
     known = {s.id for s in ALL}
     for i in want:
         if i not in known:

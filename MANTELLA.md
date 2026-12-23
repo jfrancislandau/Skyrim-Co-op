@@ -111,8 +111,15 @@ of the relay: with an older one on either side, only the lines from the PC that 
 `python -I tools\mantella_mirror.py setup-host` wrote these values into
 `Documents\My Games\Mantella\config.ini`. Re-run it any time to put them back.
 When an update changes one of them, **Play** brings it to this PC. A setting you changed
-yourself stays (`config.ini.before-update` is the file as it was).
+yourself stays.
 `python -I tools\mantella_mirror.py check` checks everything.
+
+**To undo the last update of the settings:** close the game and Mantella. In
+`Documents\My Games\Mantella`, copy `config.ini.before-update` over `config.ini` and delete
+`data\Skyrim\character_overrides\coop_helgen.json`. The next **Play** leaves it that way and gives
+the model the memory size that this file asks for (8K before December 2026). If a later update changes
+a prompt, that prompt comes back. `setup-host` brings all of the project's values back.
+`config.ini.before-coop` is the file from before the first `setup-host`, if there was one.
 
 | Setting | Value | Why |
 |---|---|---|
@@ -130,15 +137,17 @@ yourself stays (`config.ini.before-update` is the file as it was).
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
-can change anything except Fast Response Mode. `qwen3:14b` was measured on 2026-12-23
+can change anything except Fast Response Mode. Don't write a `%` into a prompt there: Mantella
+saves it in a way that stops it from starting again. `qwen3:14b` was measured on 2026-12-23
 and is not better: 88% of answers without a fault against 90 to 93%, with about twice
 the graphics memory, and it repeats itself more.
 
 Mantella.exe also gets two small fixes from the project (in `modlist\patches\mantella\coop_mantella`).
 Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when it starts.
-- `chatter.py`: words that an NPC ignored are left out of the talk and of its memories, only
-  what is said aloud counts for the longest answer, and the model is asked again when it gives
-  its note but no answer.
+- `chatter.py`: words that an NPC ignored are left out of the talk and of its memories. What
+  happened in the game meanwhile, such as a fight or nightfall, still reaches the NPC with your
+  next words. Only what is said aloud counts for the longest answer, and the model is asked again
+  when it gives its note but no answer.
 - `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
   spoke until Mantella was started again.
 
@@ -146,7 +155,7 @@ Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when 
 
 In the host's project, `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
 jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
-the same fixed rules, so two settings can be compared:
+the same rules, so two settings can be compared:
 ```powershell
 python -I tools\npc_playtest.py run mine --quick                    # about a minute; asks the model directly, without Mantella
 python -I tools\npc_playtest.py run before --quick --settings old   # the settings until 2026-12-23
@@ -154,11 +163,15 @@ python -I tools\npc_playtest.py score before mine
 python -I tools\npc_playtest.py show mine --faults
 python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
 python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
-python -I tools\npc_playtest.py run more --quick --only t_guard,t_inn  # players who say several sentences in one go
+python -I tools\npc_playtest.py run more --quick --only talkers       # players who say several sentences in one go
 ```
+The rules only find faults: no answer, chatter answered, an attack for no reason, out of role, too
+long. An NPC that ignores chatter and says "Aye." to everything else gets 65%. So read the talks too (`show`).
+
 Without `--quick` it starts private copies of Mantella.exe (own port, settings and memories;
 your own are not touched, no sound, no microphone) and stops them when Skyrim starts. For honest
-answer times add `--copies 1 --lips`. `--settings FILE.json` tries other settings, and
+answer times add `--copies 1 --lips`. It says which of the project's fixes Mantella.exe runs with, and
+stops if one is missing (`--no-fixes` runs it without them). `--settings FILE.json` tries other settings, and
 `log --day 2026-12-22` counts what went wrong in a real session, without showing what was said.
 
 ## Networking

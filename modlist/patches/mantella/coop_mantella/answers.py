@@ -4,6 +4,9 @@ When a spoken line can't be made, for example because its sound file is still op
 of the usual cause), the thread that makes the answer stops in the middle, and Mantella waits for the rest of that answer
 for ever: no NPC says a word until Mantella is started again. Now the line is tried again. If it can't be made at all, the
 game says so and the conversation ends, and the next one works.
+
+An error while Piper speaks, also voice.py's after its own second try, never gets here: Mantella answers that one with the
+same message itself. What does get here is an error in what Mantella does with the finished sound file.
 """
 import logging
 import time
