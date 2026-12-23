@@ -136,6 +136,15 @@ Further apart than that, use these:
 - **F2 > Player Manager > Teleport to player.**
 - **Compass Navigation Overhaul** shows that shared waypoint on the compass, with its name and distance.
 
+## Dead bodies
+
+Skyrim Together lets every PC work out for itself how a body falls, so a wolf could lie at your feet and ten steps away
+for your friend. **Same Bodies** (made for this setup) should put that right: a moment after a body has come to rest for
+the player whose game runs that enemy (usually the leader), it should be laid down in the same spot for everybody else,
+so that everybody can loot it. You may see it move once. If you drag a body yourself, only the leader's dragging shows
+for the others. This has been tested without the game only, so tell Claude about any body you can't find or loot, with
+the time: `SameBodies.log` (SKSE log folder) on both PCs shows what happened to it.
+
 ## What each wish became
 
 | Wish | Status |

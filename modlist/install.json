@@ -3566,6 +3566,13 @@
       "tool": "python -I tools/spell_hotkeys.py --check (our own SKSE DLL, source in tools/spell-hotkeys; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game or SkyUI update."
     },
     {
+      "id": "same-bodies",
+      "mo2_name": "Same Bodies",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/body_sync.py --check (our own SKSE DLL, source in tools/body-sync; tests it, builds twice and compares). Only for game 1.6.1170 and Skyrim Together 1.8.4: rebuild after an update of either."
+    },
+    {
       "id": "xlodgen-output",
       "mo2_name": "xLODGen Output",
       "generated": true,
