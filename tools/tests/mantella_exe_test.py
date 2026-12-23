@@ -1,11 +1,14 @@
 """Does the real Mantella.exe obey the co-op fixes? A pretend game, a pretend microphone and a pretend language model
 talk to two separate copies of it at once: one as it was, one with modlist/patches/mantella/coop_mantella. About a minute.
 
-  python -I tools/tests/mantella_exe_test.py <folder with MO2> <empty work folder on the same drive>
+  python -I tools/tests/mantella_exe_test.py <folder with MO2> <empty work folder on the same drive> [--typed]
 
-It starts Mantella.exe, so only the holder of the game lock may run it (.work/coord). The copies are hard links with
-their own port, settings, memories and voice folder: the installed Mantella, its config.ini and the NPCs' memories are
-not touched, no sound is played and the real microphone stays closed. Not run by the release build.
+It starts Mantella.exe, so only the holder of the game lock may run it (.work/coord). With --typed the player types and
+Mantella has no microphone at all, so it needs no lock if <folder with MO2> is a real copy of the installed Mantella
+(the test's own copies are hard links to it). It then checks everything except ending in silence and closing the mic.
+The copies have their own port, settings, memories and voice folder: the installed Mantella, its config.ini and the NPCs'
+memories are not touched, no sound is played and the real microphone stays closed. The test doesn't start while Skyrim
+runs, and stops if it starts. Not run by the release build.
 """
 from __future__ import annotations
 
@@ -28,8 +31,9 @@ from skylib import build as bld  # noqa: E402
 
 INTERNAL = "SKSE/Plugins/MantellaSoftware/_internal"
 NO_WINDOW = 0x08000000
-MIC = '''"""Test only: a microphone that hears say.wav when it appears, and leaves a file "open" while it is on."""
-import os, threading, time, wave
+STAND_INS = '''"""Test only, loaded before the rest of Mantella: no sounds, and a microphone that hears say.wav when it appears
+and leaves a file "open" while it is on."""
+import os, threading, time, winsound, wave
 from pathlib import Path
 import numpy as np
 import sounddevice
@@ -41,6 +45,7 @@ class InputStream:
     def start(self):
         self.on = True
         (FOLDER / "open").touch()
+        (FOLDER / "was opened").touch()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
     def run(self):
@@ -62,14 +67,22 @@ class InputStream:
     def close(self):
         pass
 
+sounddevice.InputStream = InputStream
+winsound.PlaySound = lambda *a: None
+'''
+SHORT_QUIET = '''"""Test only."""
 def apply():
-    sounddevice.InputStream = InputStream
     try:
         from coop_mantella import proximity
         proximity.QUIET_SECONDS = 6.0   # 30 in real use
     except ImportError:
         pass
 '''
+
+
+def skyrim_runs() -> bool:
+    seen = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], capture_output=True, text=True, creationflags=NO_WINDOW).stdout.lower()
+    return "skyrimtogether.exe" in seen or "skyrimse.exe" in seen
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -92,6 +105,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         base = {"id": "x", "created": 0, "model": "stub"}
         if not asked.get("stream"):
+            time.sleep(3)   # a summary takes a while
             message = {"role": "assistant", "content": "They met on the road and spoke about bees."}
             return self.reply("application/json", json.dumps({**base, "object": "chat.completion", "choices": [
                 {"index": 0, "message": message, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode())
@@ -135,7 +149,12 @@ class Copy:
         if bld.check_patches(mod, patches, PROJECT):
             bld.apply_patches(mod, patches, PROJECT, lambda *_: None)
         ours = mod / INTERNAL / "coop_mantella"
-        (ours / "a_test_microphone.py").write_text(MIC, encoding="utf-8")
+        (ours / "a_test_short_quiet.py").write_text(SHORT_QUIET, encoding="utf-8")
+        (mod / INTERNAL / "coop_test_stand_ins.py").write_text(STAND_INS, encoding="utf-8")
+        gradio = mod / INTERNAL / "gradio" / "__init__.py"
+        text = gradio.read_text(encoding="utf-8")
+        assert text.count("import coop_mantella") == 1 and gradio.stat().st_nlink == 1
+        gradio.write_text(text.replace("import coop_mantella", "import coop_test_stand_ins\nimport coop_mantella"), encoding="utf-8")
         if not fixed:
             (ours / "proximity.py").unlink()
         (mod / soft / "custom_user_folder.ini").write_text(f"[UserFolder]\ncustom_user_folder = {root / 'user'}\n")
@@ -175,16 +194,83 @@ class Copy:
             lines += 1
         raise AssertionError("the NPC never stops")
 
-    def start(self):
-        kind = self.ask("start_conversation", mantella_worldid="test", mantella_input_type="mantella_mic_input", **CONTEXT)["mantella_reply_type"]
+    def start(self, how: str = "mantella_mic_input"):
+        kind = self.ask("start_conversation", mantella_worldid="test", mantella_input_type=how, **CONTEXT)["mantella_reply_type"]
         assert kind == "mantella_start_conversation_completed", kind
         self.until_your_turn()
 
-    def run(self, words: Path):
+    def memories(self) -> int:
+        return len(list((self.root / "user" / "data").rglob("*summary*.txt")))
+
+    def spoken(self, r: dict, words: Path):
+        self.start()
+        for _ in range(3):
+            heard = self.later("player_input", mantella_player_input="", **CONTEXT)
+            time.sleep(0.5)
+            self.say(words)
+            assert heard(20), "the NPC heard nothing"
+            r["lines"] = r.get("lines", 0) + self.until_your_turn()
+        r["sentences heard"] = self.log("Player said")
+        # The NPC listens, nobody speaks, and the game says the conversation is over
+        waiting = self.later("player_input", mantella_player_input="", **CONTEXT)
+        time.sleep(1)
+        began = time.monotonic()
+        over = self.later("end_conversation", mantella_endconversation_timestamp=1.5)
+        r["end answered in silence"] = over(10) == "mantella_end_conversation"
+        if r["end answered in silence"]:
+            r["seconds"] = round(time.monotonic() - began, 1)
+        else:
+            self.say(words)   # the only way to end it
+            assert over(30) == "mantella_end_conversation"
+        r["reply to the request that waited"] = waiting(5)
+        time.sleep(0.5)
+        r["memories saved"] = self.memories()
+        r["mic open afterwards"] = (self.mic / "open").exists()
+        before = self.log("Speech detected")
+        self.say(words)
+        time.sleep(6)
+        r["speech noticed afterwards"] = self.log("Speech detected") - before
+        (self.mic / "say.wav").unlink(missing_ok=True)
+        # and it can start again, and hears only what is said now
+        said = self.log("Player said")
+        self.start()
+        heard = self.later("player_input", mantella_player_input="", **CONTEXT)
+        time.sleep(3)
+        r["next one: silence taken as words"] = self.log("Player said") - said
+        self.say(words)
+        assert heard(20)
+        self.until_your_turn()   # allowed to interrupt, so the mic is open again; now the game goes quiet
+        open_now = (self.mic / "open").exists()
+        time.sleep(9)
+        r["mic open, then after 9 s without the game"] = f"{open_now} -> {(self.mic / 'open').exists()}"
+
+    def typed(self, r: dict, _):
+        def turn(n: int):
+            assert self.ask("player_input", mantella_player_input=f"Tell me more about the old mill, part {n}.", **CONTEXT)
+        self.start("mantella_text_input")
+        for n in range(3):
+            turn(n)
+            r["lines"] = r.get("lines", 0) + self.until_your_turn()
+        # You say goodbye and walk away: the game ends it twice, the second time while the summary is being written
+        first = self.later("end_conversation", mantella_endconversation_timestamp=1.5)
+        time.sleep(1)
+        r["second end"] = self.later("end_conversation", mantella_endconversation_timestamp=1.5)(20)
+        r["first end"] = first(20)
+        r["memories saved"] = self.memories()
+        # The next conversation ends while the NPC is still talking
+        self.start("mantella_text_input")
+        turn(3)
+        r["end while the NPC talks"] = self.later("end_conversation", mantella_endconversation_timestamp=1.6)(20)
+        self.start("mantella_text_input")
+        turn(4)
+        r["lines after that"] = self.until_your_turn()
+        r["mic was opened"] = (self.mic / "was opened").exists()
+
+    def run(self, words: Path | None):
         env = {k: v for k, v in os.environ.items() if k != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
         env |= {"TMP": str(self.root / "tmp"), "TEMP": str(self.root / "tmp"), "MANTELLA_TEST_MIC": str(self.mic)}
         with open(self.root / "console.txt", "w") as console:
-            exe = subprocess.Popen([str(self.soft / "Mantella.exe"), "--integrated"], cwd=self.soft, env=env, stdin=subprocess.DEVNULL,
+            self.exe = subprocess.Popen([str(self.soft / "Mantella.exe"), "--integrated"], cwd=self.soft, env=env, stdin=subprocess.DEVNULL,
                                    stdout=console, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         r = self.results
         try:
@@ -194,62 +280,32 @@ class Copy:
                     break
                 except OSError:
                     time.sleep(0.5)
-            self.start()
-            for _ in range(3):
-                heard = self.later("player_input", mantella_player_input="", **CONTEXT)
-                time.sleep(0.5)
-                self.say(words)
-                assert heard(20), "the NPC heard nothing"
-                r["lines"] = r.get("lines", 0) + self.until_your_turn()
-            r["sentences heard"] = self.log("Player said")
-            # The NPC listens, nobody speaks, and the game says the conversation is over
-            waiting = self.later("player_input", mantella_player_input="", **CONTEXT)
-            time.sleep(1)
-            began = time.monotonic()
-            over = self.later("end_conversation", mantella_endconversation_timestamp=1.5)
-            r["end answered in silence"] = over(10) == "mantella_end_conversation"
-            if r["end answered in silence"]:
-                r["seconds"] = round(time.monotonic() - began, 1)
-            else:
-                self.say(words)   # the only way to end it
-                assert over(30) == "mantella_end_conversation"
-            r["reply to the request that waited"] = waiting(5)
-            time.sleep(0.5)
-            r["memories saved"] = len(list((self.root / "user" / "data").rglob("*summary*.txt")))
-            r["mic open afterwards"] = (self.mic / "open").exists()
-            before = self.log("Speech detected")
-            self.say(words)
-            time.sleep(6)
-            r["speech noticed afterwards"] = self.log("Speech detected") - before
-            (self.mic / "say.wav").unlink(missing_ok=True)
-            # and it can start again, and hears only what is said now
-            said = self.log("Player said")
-            self.start()
-            heard = self.later("player_input", mantella_player_input="", **CONTEXT)
-            time.sleep(3)
-            r["next one: silence taken as words"] = self.log("Player said") - said
-            self.say(words)
-            assert heard(20)
-            self.until_your_turn()   # allowed to interrupt, so the mic is open again; now the game goes quiet
-            open_now = (self.mic / "open").exists()
-            time.sleep(9)
-            r["mic open, then after 9 s without the game"] = f"{open_now} -> {(self.mic / 'open').exists()}"
-            r["errors in the log"] = self.log("ERROR") + self.log("Traceback") + self.log("NOT on")
+            (self.spoken if words else self.typed)(r, words)
+            r["proximity on"] = self.log("Co-op fix on: proximity")
+            text = (self.root / "user" / "logging.log").read_text("utf-8", "replace")
+            r["errors in the log"] = [x[:160] for x in text.splitlines() if re.search("ERROR|Traceback|NOT on", x)][:5]
         except Exception as e:
             r["FAILED"] = repr(e)
         finally:
-            subprocess.run(["taskkill", "/PID", str(exe.pid), "/T", "/F"], capture_output=True)
+            self.stop()
+
+    def stop(self):
+        subprocess.run(["taskkill", "/PID", str(self.exe.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
 
 
 def main() -> int:
+    typed = "--typed" in sys.argv
     install, work = Path(sys.argv[1]), Path(sys.argv[2])
+    if skyrim_runs():
+        raise SystemExit("Skyrim is running: try again later")
     if work.exists() and any(work.iterdir()):
         raise SystemExit(f"{work} is not empty")
     work.mkdir(parents=True, exist_ok=True)
-    words = work / "words.wav"
-    subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                    "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); "
-                    f"$s.SetOutputToWaveFile('{words}', $f); $s.Speak('What can you tell me about the old mill?'); $s.Dispose()"], check=True, creationflags=NO_WINDOW)
+    words = None if typed else work / "words.wav"
+    if words:
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                        "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); "
+                        f"$s.SetOutputToWaveFile('{words}', $f); $s.Speak('What can you tell me about the old mill?'); $s.Dispose()"], check=True, creationflags=NO_WINDOW)
     model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     with ThreadPoolExecutor() as pool:
@@ -258,14 +314,23 @@ def main() -> int:
     runs = [threading.Thread(target=c.run, args=(words,)) for c in copies.values()]
     for t in runs:
         t.start()
-    for t in runs:
-        t.join()
+    while any(t.is_alive() for t in runs):
+        time.sleep(1)
+        if skyrim_runs():
+            for c in copies.values():
+                c.stop()
+            raise SystemExit("Skyrim has started: stopped")
     for name, c in copies.items():
         print(name, json.dumps(c.results, indent=1))
     r = copies["fixed"].results
-    good = ("FAILED" not in r and r["end answered in silence"] and r["seconds"] < 5 and r["reply to the request that waited"] == "mantella_init_completed"
-            and r["memories saved"] == 1 and not r["mic open afterwards"] and not r["speech noticed afterwards"] and r["sentences heard"] == 3
-            and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False") and not r["errors in the log"])
+    good = "FAILED" not in r and r["proximity on"] == 1 and not r["errors in the log"] and r["memories saved"] == 1
+    if typed:
+        good = (good and r["lines"] >= 3 and r["first end"] == "mantella_end_conversation" and r["second end"] == "mantella_init_completed"
+                and r["end while the NPC talks"] == "mantella_end_conversation" and r["lines after that"] >= 1 and not r["mic was opened"])
+    else:
+        good = (good and r["end answered in silence"] and r["seconds"] < 8 and r["reply to the request that waited"] == "mantella_init_completed"
+                and not r["mic open afterwards"] and not r["speech noticed afterwards"] and r["sentences heard"] == 3
+                and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False"))
     print("fixed copy:", "PASSED" if good else "FAILED")
     return 0 if good else 1
 

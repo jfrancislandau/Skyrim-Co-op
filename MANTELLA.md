@@ -218,6 +218,16 @@ inside Mantella's voice folder.
   showed the friend gets the same louder file. A line the game already holds
   open stays as written on the host, and the friend still gets the louder
   copy. Not heard in game yet.
+- **Conversations only near the NPC (2026-12-23):**
+  - Tested without the game: the scripts in a pretend game (start distance, a few
+    steps back, walking away, another place, a group), and the fix to Mantella.exe
+    against stand-ins for its parts.
+  - Tested with the real Mantella.exe, on separate copies, with typed words instead
+    of the mic (three runs): the fix loads, a conversation ends at once also while
+    the NPC is talking, a second "end" is ignored, the NPC's memory is saved once,
+    and the next conversation works.
+  - Not tested yet: closing the mic and ending while the NPC waits for your words in
+    the real Mantella.exe, and all of it in the game.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);
