@@ -347,15 +347,16 @@ class Copy:
         # nobody says anything: the game is asked to ask again, so that one which isn't there any more is noticed
         r["silence"] = self.later("player_input", mantella_player_input="", **market("Nazeem", happened="Prisoner picked up Amulet of Arkay."))(9)
         r["silence: lines after it"] = self.until_your_turn() if r["silence"] else None
-        self.later("player_input", mantella_player_input="", **market("Ysolda"))(9)
-        self.until_your_turn()
+        for who in ("Olfina", "Ysolda"):
+            self.later("player_input", mantella_player_input="", **market(who))(9)
+            self.until_your_turn()
         heard = self.later("player_input", mantella_player_input="", **market("Carlotta"))
         time.sleep(1)
         self.say(words)
         heard(20)
         self.until_your_turn()
         told = Model.asked[-1]   # with room for 3 events
-        r["silence: the NPC is told"] = [w for w in ("Amulet of Arkay", "Nazeem", "Ysolda", "Carlotta") if w in told]
+        r["silence: the NPC is told"] = [w for w in ("Amulet of Arkay", "Nazeem", "Olfina", "Ysolda", "Carlotta") if w in told]
 
     def typed(self, r: dict, _):
         def turn(n: int):
