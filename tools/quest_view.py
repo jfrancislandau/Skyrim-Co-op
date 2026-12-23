@@ -47,7 +47,7 @@ def test_dll(src: Path, env: dict[str, str]) -> None:
     out = src / "build"
     shutil.copy2(TESTS / "test_quest_view_dll.cpp", out / "test_dll.cpp")
     build.run(["cl", "/nologo", "/EHsc", "/std:c++17", "/W3", "/D_CRT_SECURE_NO_WARNINGS", "/I../skse64", "/I../common",
-               "/FIcommon/IPrefix.h", "test_dll.cpp", "/Fe:test_dll.exe"], out, env)
+               "/FIcommon/IPrefix.h", "test_dll.cpp", "/Fe:test_dll.exe", "user32.lib"], out, env)
     print(build.run([str(out / "test_dll.exe"), str(out / DLL_NAME)], out, env).rstrip())
 
 

@@ -3,12 +3,18 @@
 //
 // As in test_spell_hotkeys_dll.cpp, a large empty block stands where the game's code and data would be, with pretend
 // functions and objects at the game's own addresses. The offsets are written out by hand, not taken from the DLL.
+//
+// This program's main thread is the game's: it owns the window and takes its messages between two frames. Input comes on
+// a worker thread, as in the real game, where scripts change the journal at the same time. So the journal's memory can
+// only be reached, and the game's functions only be called, while the main thread takes its messages.
 #include "skse64/PluginAPI.h"
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 static int g_failed = 0, g_checks = 0;
@@ -46,13 +52,22 @@ static void* g_sinks[4];
 static std::set<std::string> g_strings, g_open;
 static ULONGLONG g_clock = 1000000;
 static int g_texts = 0;  // the game's strings the DLL holds and must give back
+static const DWORD g_mainThread = GetCurrentThreadId();
+static bool g_between = false;  // the main thread is between two frames
+
+static void Allowed(const char* what) {
+    if (g_between && GetCurrentThreadId() == g_mainThread) return;
+    printf("FAILED: %s %s\n", what, GetCurrentThreadId() == g_mainThread ? "in the middle of a frame" : "from another thread than the main one");
+    ExitProcess(1);
+}
+static void Unlocked();  // a message from another player can arrive now
 
 static const char* Text(const char* s) { return g_strings.insert(s).first->c_str(); }
 static void** StringCtor(void** self, const char* s) { *self = const_cast<char*>(Text(s)); return self; }
 static void StringRelease(void**) {}
 static void Crc(UInt32* out, UInt64) { *out = 0; }
 static void AddSink(void* dispatcher, void* sink) { g_sinks[At<UInt32>(dispatcher, 0x10)++] = sink; }
-static bool IsMenuOpen(void*, const char** name) { return g_open.count(*name) != 0; }
+static bool IsMenuOpen(void*, const char** name) { Allowed("IsMenuOpen was called"), Unlocked(); return g_open.count(*name) != 0; }
 static ULONGLONG WINAPI Clock() { return g_clock; }
 
 static void Set(void* string, const std::string& text) {  // BSString: text, length, room
@@ -69,8 +84,12 @@ static std::string FillIn(std::string text, UInt32 instance) {
     const size_t at = text.find("<Alias=Fort>");
     return at == std::string::npos ? text : text.replace(at, 12, instance == 5 ? "Fort Greymoor" : "?");
 }
-static void ObjectiveText(Shown* shown, void* out) { Set(out, FillIn(At<const char*>(shown->objective, 0), shown->instance)); }
+static void ObjectiveText(Shown* shown, void* out) {
+    Allowed("an objective's text was asked for"), Unlocked();
+    Set(out, FillIn(At<const char*>(shown->objective, 0), shown->instance));
+}
 static void FillInTags(void* string, void* quest, UInt32 instance) {
+    Allowed("a quest's name was asked for"), Unlocked();
     CHECK(quest != nullptr);
     Set(string, FillIn(At<char*>(string, 0), instance));
 }
@@ -87,7 +106,26 @@ static void Show(Quest& quest, const char* text, UInt32 state = 1, UInt32 instan
     char* objective = static_cast<char*>(calloc(1, 0x28));
     At<const char*>(objective, 0) = Text(text), At<void*>(objective, 0x08) = quest.form;
     g_shown.push_back({objective, instance, state});
-    At<void*>(g_player, 0x588) = g_shown.data(), At<UInt32>(g_player, 0x590) = At<UInt32>(g_player, 0x598) = UInt32(g_shown.size());
+}
+
+// The journal's list lives in one of two places, closed to everybody but the main thread between two frames. It moves
+// each time, as it does when a script adds an objective.
+static void Between(const std::function<void()>& work) {
+    static char* const places = static_cast<char*>(VirtualAlloc(nullptr, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
+    static int turn = 0;
+    char* const place = places + 0x1000 * (turn++ % 2);
+    DWORD old;
+    VirtualProtect(place, 0x1000, PAGE_READWRITE, &old);
+    if (g_shown.size() * sizeof(Shown) > 0x1000) printf("too many objectives for this test\n"), exit(2);
+    if (!g_shown.empty()) memcpy(place, g_shown.data(), g_shown.size() * sizeof(Shown));
+    At<void*>(g_player, 0x588) = place, At<UInt32>(g_player, 0x590) = At<UInt32>(g_player, 0x598) = UInt32(g_shown.size());
+    g_between = true, work(), g_between = false;
+    VirtualProtect(place, 0x1000, PAGE_NOACCESS, &old);
+}
+static LONG CALLBACK OnCrash(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    printf("FAILED: memory was read that is closed now (%s)\n", GetCurrentThreadId() == g_mainThread ? "main thread" : "another thread: is the journal read there?");
+    ExitProcess(1);
 }
 
 static void BuildWorld() {
@@ -119,6 +157,7 @@ static UInt32 Register(const char* channel, void (*callback)(const Received*, vo
     return 0;
 }
 static UInt32 Send(const char* channel, Target target, const void* data, size_t size, UInt32 flags) {
+    Unlocked();
     CHECK(!strcmp(channel, "coop.quest-view.v1") && target.kind == 4 && size <= 24 * 1024);
     g_flags = flags;
     if (g_result) return g_result;
@@ -131,7 +170,12 @@ static UInt32 Send(const char* channel, Target target, const void* data, size_t 
 }
 static struct { UInt32 version; void* calls[6]; } g_interface = {2, {(void*)Register, nullptr, (void*)Send}};
 static UInt32 Query(UInt32 version, void** out) { *out = &g_interface; return version == 2 ? 0 : 2; }
-static bool IsConnected() { return g_connected; }
+static int g_turns = 0;
+static bool IsConnected() { ++g_turns, Unlocked(); return g_connected; }
+static void Unlocked() {  // else this waits for ever, or ends the program
+    const Received nonsense = {"coop.quest-view.v1", "?", 1, {99, "Nobody", false}, 3, 1};
+    if (g_receive) g_receive(&nonsense, nullptr);
+}
 
 static void* QueryInterface(UInt32 id) { return id == kInterface_Messaging ? &g_messaging : nullptr; }
 static HMODULE WINAPI Module(const wchar_t* name) {
@@ -174,11 +218,54 @@ static std::string File() {
     }
     return content;
 }
-static void Seconds(int count) {  // of 50 frames each
-    for (int i = 0; i < count * 50; i++) {
-        void* none = nullptr;
-        g_clock += 20;
-        CHECK(reinterpret_cast<UInt32 (*)(void*, void**, void*)>((*static_cast<void***>(g_sinks[0]))[1])(g_sinks[0], &none, g_dispatcher) == 0);
+
+// The thread of the DLL that asks for turns: it waits here until the test lets it make another round.
+struct Asker {
+    HANDLE go = CreateEventA(nullptr, FALSE, FALSE, nullptr), waits = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+};
+static Asker* g_asker = nullptr;
+static HANDLE g_newAsker = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+static void WINAPI Pause(DWORD ms) {
+    static thread_local Asker* me = nullptr;
+    CHECK(ms == 1000);
+    if (!me) g_asker = me = new Asker, SetEvent(g_newAsker);
+    else SetEvent(me->waits);
+    WaitForSingleObject(me->go, INFINITE);
+}
+static void Await(HANDLE event) {
+    if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0) printf("FAILED: the DLL's own thread doesn't come back\n"), ExitProcess(1);
+}
+static void Asks() { SetEvent(g_asker->go), Await(g_asker->waits); }
+
+static LRESULT CALLBACK OnWindow(HWND window, UINT message, WPARAM w, LPARAM l) {
+    CHECK(message < 0xC000);  // the DLL's own message is none of the game's business
+    return DefWindowProcW(window, message, w, l);
+}
+static HWND MakeWindow() {
+    WNDCLASSW kind = {};
+    kind.lpfnWndProc = OnWindow, kind.lpszClassName = L"Skyrim Special Edition";
+    RegisterClassW(&kind);
+    return CreateWindowExW(0, kind.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+}
+static void TakeMessages() {  // as Main::MainLoop does before each frame
+    MSG message;
+    PeekMessageA(&message, nullptr, 0, 0, PM_NOREMOVE);  // only looking is no turn yet: the journal is still closed
+    Between([&] {
+        while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) TranslateMessage(&message), DispatchMessageA(&message);
+    });
+}
+static void Input() {  // all of a second's frames read their input on a worker thread
+    std::thread([] {
+        for (int i = 0; i < 50; i++) {
+            void* none = nullptr;
+            g_clock += 20;
+            CHECK(reinterpret_cast<UInt32 (*)(void*, void**, void*)>((*static_cast<void***>(g_sinks[0]))[1])(g_sinks[0], &none, g_dispatcher) == 0);
+        }
+    }).join();
+}
+static void Seconds(int count) {
+    for (int i = 0; i < count; i++) {
+        Input(), Asks(), TakeMessages();
         CHECK(g_texts == 0);
     }
 }
@@ -197,6 +284,7 @@ static HMODULE Load(const char* path) {
     if (!dll) printf("can't load %s (error %lu)\n", path, GetLastError()), exit(2);
     Replace(dll, "shell32.dll", "SHGetKnownFolderPath", FARPROC(NoDocuments));  // it logs to Documents
     Replace(dll, "kernel32.dll", "GetTickCount64", FARPROC(Clock));
+    Replace(dll, "kernel32.dll", "Sleep", FARPROC(Pause));
     Replace(dll, "kernel32.dll", "GetModuleHandleW", FARPROC(Module));
     Replace(dll, "kernel32.dll", "GetProcAddress", FARPROC(Export));
     SKSEInterface skse = {};
@@ -210,7 +298,9 @@ static HMODULE Load(const char* path) {
 
 int main(int, char** args) {
     setvbuf(stdout, nullptr, _IONBF, 0);  // so that a crash still shows what failed before it
+    AddVectoredExceptionHandler(1, OnCrash);
     BuildWorld();
+    const HWND window = MakeWindow();
     system("mkdir Data\\SkyrimTogetherReborn\\logs Data\\SKSE\\Plugins 2>nul & del Data\\SKSE\\Plugins\\*.test 2>nul");
     if (FILE* old = fopen(kFile, "wb")) fputs("from yesterday", old), fclose(old);
     const std::string copy = "second.dll";
@@ -219,6 +309,7 @@ int main(int, char** args) {
     Load(args[1]);
     Tell(SKSEMessagingInterface::kMessage_DataLoaded);
     CHECK(At<UInt32>(g_dispatcher, 0x10) == 1 && g_receive);
+    Await(g_newAsker);
     CHECK(File() == "window.coopQuestData&&coopQuestData({\"n\":0,\"test\":0,\"peers\":[]});\n");
 
     Quest storm("Before the Storm", 1, 1 | 1 << 11), siege("The Battle for <Alias=Fort>", 7), bounty(nullptr, 6);
@@ -271,13 +362,24 @@ int main(int, char** args) {
     g_connected = false, Seconds(5), g_connected = true, Seconds(1);
     CHECK(g_sent.size() == count + 2);
 
+    // no turn without a frame since the last one, and only one after a time in which the game took no messages
+    int turns = g_turns;
+    Asks(), TakeMessages(), Asks(), TakeMessages();
+    CHECK(g_turns == turns);
+    for (int i = 0; i < 5; i++) Input(), Asks();
+    CHECK(g_turns == turns);
+    TakeMessages();
+    CHECK(g_turns == turns + 1);
+    PostMessageA(window, WM_APP, 0, 0), TakeMessages();  // somebody else's message
+    CHECK(g_turns == turns + 1);
+
     // the test switch: our own quests come back
     if (FILE* on = fopen("Data\\SKSE\\Plugins\\CoopQuestView.test", "wb")) fclose(on);
     At<UInt32>(g_dispatcher, 0x10) = 0;
     Load(copy.c_str());
-    Tell(SKSEMessagingInterface::kMessage_DataLoaded), Seconds(2);
+    Tell(SKSEMessagingInterface::kMessage_DataLoaded), Await(g_newAsker), Seconds(2);
     CHECK(g_flags == 7 && File().find("\"test\":1,\"peers\":[{\"name\":\"Me\"") != std::string::npos && File().find("Get the Dragonstone") != std::string::npos);
 
     printf("  CoopQuestView.dll in a pretend game: %d checks, %d failed\n", g_checks, g_failed);
-    return g_failed != 0;
+    ExitProcess(g_failed != 0);  // the DLL's threads still wait
 }

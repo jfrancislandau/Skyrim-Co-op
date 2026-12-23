@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <mutex>
+#include <thread>
 
 #include "quests.h"
 
@@ -212,7 +213,7 @@ void Share(double now) {
     g_sharing.Sent(message, now, result == kOk);
 }
 
-// Once a second, on the game's main thread.
+// Once a second, on the game's main thread between two frames.
 void Tick(double now) {
     if (g_loading || !*g_thePlayer) return;
     SaveNews();
@@ -224,19 +225,72 @@ void Tick(double now) {
     if (!IsOpen("Main Menu") && !IsOpen("Loading Menu")) Share(now);
 }
 
+// ---------------------------------------------------------------- the game's main thread
+// The journal may be read only there. Scripts change it on the game's worker threads, in the middle of a frame, and a new
+// objective can move the whole list in memory. Input is read on a worker thread in the same frames, so an input event is
+// no safe moment, and neither are SKSE's tasks (worker threads as well). The main thread waits for the workers in each
+// frame, and takes the messages of the game's window between two frames. So a message for that window brings us there,
+// the way the test driver does it (tools/test-driver/plugin.cpp).
+
+std::atomic<DWORD> g_inputThread{0};  // set in every frame; 0: no frame since we last looked
+std::atomic<bool> g_due{false};       // several messages may wait while the game is busy: one turn is enough for them
+UINT g_turn = 0;                      // our message
+
 class EveryFrame : public BSTEventSink<InputEvent> {
 public:
     EventResult ReceiveEvent(InputEvent**, InputEventDispatcher*) override {
-        static ULONGLONG next = 0;
-        const ULONGLONG now = GetTickCount64();
-        if (now >= next) {
-            next = now + 1000;
-            Tick(now / 1000.0);
-        }
+        g_inputThread = GetCurrentThreadId();
         return kEvent_Continue;
     }
 };
 EveryFrame g_everyFrame;
+
+LRESULT CALLBACK OnTaken(int code, WPARAM how, LPARAM l) {  // Windows calls this for each message the main thread takes
+    MSG* message = reinterpret_cast<MSG*>(l);
+    if (code == HC_ACTION && how & PM_REMOVE && message->message == g_turn) {
+        message->hwnd = nullptr;  // the window needn't see it
+        if (g_due.exchange(false)) Tick(GetTickCount64() / 1000.0);
+    }
+    return CallNextHookEx(nullptr, code, how, l);
+}
+
+HWND GameWindow() {
+    static HWND window = nullptr;
+    if (window && IsWindow(window)) return window;
+    window = nullptr;
+    EnumWindows([](HWND w, LPARAM) -> BOOL {
+        DWORD owner = 0;
+        wchar_t name[64] = {};
+        GetWindowThreadProcessId(w, &owner);
+        if (owner != GetCurrentProcessId() || !GetClassNameW(w, name, _countof(name))) return TRUE;
+        if (wcscmp(name, L"Skyrim Together") && wcscmp(name, L"Skyrim Special Edition")) return TRUE;  // the second: plain SKSE
+        window = w;
+        return FALSE;
+    }, 0);
+    return window;
+}
+
+bool Watch(HWND window, DWORD inputThread) {
+    const DWORD thread = GetWindowThreadProcessId(window, nullptr);
+    const bool ok = SetWindowsHookExA(WH_GETMESSAGE, OnTaken, nullptr, thread) != nullptr;
+    if (ok) Log("quests are read on thread %lu, the one of the game's window; input comes on thread %lu", thread, inputThread);
+    else Log("ERROR: can't watch the messages of the game's window (%lu); quests are not shared", GetLastError());
+    return ok;
+}
+
+// Asks for a turn once a second, while the game makes frames. A thread of its own does that, and it never ends: Windows
+// drops the hook together with the thread that made it. It touches nothing of the game.
+void Ask() {
+    for (;; Sleep(1000)) {
+        const DWORD inputThread = g_inputThread.exchange(0);
+        const HWND window = inputThread ? GameWindow() : nullptr;
+        if (!window) continue;
+        static const bool watching = Watch(window, inputThread);
+        if (!watching) return;
+        g_due = true;
+        PostMessageW(window, g_turn, 0, 0);
+    }
+}
 
 void Start() {
     g_test = GetFileAttributesW(kTestSwitch) != INVALID_FILE_ATTRIBUTES;
@@ -259,7 +313,9 @@ void Start() {
         Log("ERROR: can't listen for quest lists (result %u, dispatcher %s)", result, dispatcher ? "ok" : "missing");
         return;
     }
+    g_turn = RegisterWindowMessageW(L"CoopQuestView");
     dispatcher->AddEventSink(&g_everyFrame);
+    std::thread(Ask).detach();
     Log("ready%s", g_isConnected ? "" : " (the messaging mod can't tell whether we are connected; trying anyway)");
 }
 
