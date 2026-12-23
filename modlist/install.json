@@ -3459,7 +3459,23 @@
           "file": "Alternate Perspective-50307-4-1-0-1765368778.zip"
         }
       ],
-      "post_install": "Load at the bottom, after Immersive Citizens (before STR plugins and the conflict ESP). Talk to Matlara, then sleep in Helgen's Inn to start. Each player makes the character and picks a start OFFLINE, leaves the hub, saves, then connects (never during the vanilla Helgen cart)."
+      "patches": [
+        {
+          "edit": "Scripts/APMQ101.pex",
+          "bytes": [
+            [2506, "0018", "0019"],
+            [2556, "", "0072"],
+            [2568, "00000798", "000007a9"],
+            [3742, "0018", "0019"],
+            [4217, "", "1901004601007001003e03000000010500"]
+          ],
+          "sha256": [
+            "330108957804267b11000a1e039567609b80e21f6b139839c2b220c1f2f3ce1f",
+            "9b3e1629ccb9467549c3adddb9abb8952d7b82998a3dd0216b178d70255dcb40"
+          ]
+        }
+      ],
+      "post_install": "patches: tools/helgen_hud_fix.py makes this step (health bars back after the Helgen intro); after a mod update, run it again. Load at the bottom, after Immersive Citizens (before STR plugins and the conflict ESP). Talk to Matlara, then sleep in Helgen's Inn to start. Each player makes the character and picks a start OFFLINE, leaves the hub, saves, then connects (never during the vanilla Helgen cart)."
     },
     {
       "id": "ap-reborn",

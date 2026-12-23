@@ -140,6 +140,8 @@ def install_to_root(archive: Path, game_root: Path, recipe: dict, work_root: Pat
 # Recipe "patches": small edits applied right after a mod's archives are installed, on both PCs.
 #   {"copy": "<project-relative file>", "to": "<mod-relative path>"}  adds or replaces a file
 #   {"edit": "<mod-relative file>", "find": "<text>", "replace": "<text>"}  the text must occur exactly once
+#   {"edit": "<mod-relative file>", "bytes": [[<offset>, "<old hex>", "<new hex>"], ...], "sha256": ["<before>", "<after>"]}
+#       for a binary file (a compiled script): only for exactly the file it was made from; a tool writes the step
 # The install stamp records every step and the content of every copied file, so changing a patch
 # reinstalls the mod (and re-patches it) on the next build. A step that no longer fits (a mod update
 # moved the text) stops the build: fix the recipe, never skip it.
@@ -173,6 +175,16 @@ def replace_file(dst: Path, data: bytes) -> None:
     os.replace(tmp, dst)
 
 
+def edit_bytes(data: bytes, edits: list) -> bytes:
+    """data with each [offset, old hex, new hex] replaced; the offsets are those of the unedited data."""
+    for at, old, new in sorted(edits, reverse=True):
+        old = bytes.fromhex(old)
+        if data[at:at + len(old)] != old:
+            raise RuntimeError(f"the bytes at {at} are not the ones to replace")
+        data = data[:at] + bytes.fromhex(new) + data[at + len(old):]
+    return data
+
+
 def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> None:
     for p in patches:
         if "copy" in p:
@@ -184,6 +196,17 @@ def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> Non
             f = mod_dir / p["edit"]
             if not f.is_file():
                 raise RuntimeError(f"patch target {p['edit']} is missing")
+            if "bytes" in p:
+                data = f.read_bytes()
+                if hashlib.sha256(data).hexdigest() != p["sha256"][0]:
+                    raise RuntimeError(f"{p['edit']} is not the version this patch was made for (was the mod updated?): "
+                                       "make the patch step again with its tool")
+                data = edit_bytes(data, p["bytes"])
+                if hashlib.sha256(data).hexdigest() != p["sha256"][1]:
+                    raise RuntimeError(f"{p['edit']}: the patch step does not give the file it promises")
+                replace_file(f, data)
+                log(f"      patch: edited {p['edit']}")
+                continue
             text = f.read_bytes().decode("utf-8")
             n = text.count(p["find"])
             if n != 1:
@@ -204,7 +227,10 @@ def check_patches(mod_dir: Path, patches: list[dict], project: Path) -> list[str
                 problems.append(f"{p['to']} is missing or differs from {p['copy']}")
         elif "edit" in p:
             f = mod_dir / p["edit"]
-            if not f.is_file() or p["replace"] not in f.read_bytes().decode("utf-8", "replace"):
+            if "bytes" in p:
+                if not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != p["sha256"][1]:
+                    problems.append(f"{p['edit']} is not the patched file")
+            elif not f.is_file() or p["replace"] not in f.read_bytes().decode("utf-8", "replace"):
                 problems.append(f"{p['edit']} lacks its patched text")
     return problems
 
