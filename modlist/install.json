@@ -3543,7 +3543,7 @@
       "mo2_name": "Co-op Mantella Range",
       "generated": true,
       "enabled": true,
-      "tool": "python -I tools/mantella_range.py --check (light plugin plus two scripts from tools/mantella-range, compiled by tools/papyrus.py; deterministic, sha256 in modlist/mantella-range.sha256). Offline test: tools/tests/test_mantella_range.py. It replaces Mantella's Scripts/MantellaEffectScript.pex, so keep it above Mantella in Mod Organizer. After a Mantella update the build stops if that script changed. Its plugin sits just below Co-op Friend Compass.esp."
+      "tool": "python -I tools/mantella_range.py --check (light plugin plus four scripts from tools/mantella-range, compiled by tools/papyrus.py; deterministic, sha256 in modlist/mantella-range.sha256). Offline test: tools/tests/test_mantella_range.py. It replaces the scripts of three Mantella spells, so keep it above Mantella in Mod Organizer. After a Mantella update the build stops if one of those scripts changed. Its plugin sits just below Co-op Friend Compass.esp."
     },
     {
       "id": "loot-patches",

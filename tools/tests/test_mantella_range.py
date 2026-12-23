@@ -1,10 +1,10 @@
 """Offline test of the Co-op Mantella Range mod: python -I tools/tests/test_mantella_range.py [folder with MO2]
 
-Compiles the two scripts, reads the .pex files back and runs their instructions against a stand-in game: a player and
+Compiles the scripts, reads the .pex files back and runs their instructions against a stand-in game: a player and
 NPCs with distances, a clock, scripts that wait while others run, and a Mantella that behaves as MantellaConversation.psc,
 MantellaListenerScript.psc and Mantella.exe 0.14 with proximity.py do. The stand-in is strict: a wrong type, a call on None or an unknown name fails the test. Then it checks the plugin.
-If Mantella is installed there, it also compiles Mantella's own MantellaEffectScript.psc and compares the
-instructions with the .pex Mantella ships. It can't show how the game measures distances: that takes the game.
+If Mantella is installed there, it also compiles Mantella's own versions of the scripts we replace and compares the
+instructions with the .pex files Mantella ships. It can't show how the game measures distances: that takes the game.
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ class Script:
     def check(self, t: str, v):
         low = t.lower()
         ok = type(v) is {"int": int, "float": float, "bool": bool, "string": str}[low] if low in DEFAULTS else \
-            v is None or (isinstance(v, list) if low.endswith("[]") else low in ("form", "objectreference") and v.kind == "actor" or low == "form" and isinstance(v, Script) or low == v.kind)
+            v is None or (isinstance(v, list) if low.endswith("[]") else low in ("form", "objectreference") and v.kind == "actor" or low == "form" and isinstance(v, Script) or low == "quest" and v.kind == "mantellaconversation" or low == v.kind)
         assert ok, f"{v!r} stored as {t}"
         return v
 
@@ -210,6 +210,8 @@ class Game:
         self.me = self.talk.playerref
         self.watch = Script(self, PEX["CoopMantellaRange"], {"Conversation": self.talk})
         self.spell = Script(self, PEX["MantellaEffectScript"], {"conversation": self.talk})
+        self.end_spell = Script(self, PEX["MantellaEndConversationScript"], {})
+        self.remove_spell = Script(self, PEX["MantellaRemoveNpcEffect"], {"conversation": self.talk})
         self.go(self.watch.run("OnInit"))
         self.wait(10)
 
@@ -226,6 +228,9 @@ class Game:
         elif (kind, name) == ("game", "getformfromfile"):
             assert args == [0x800, mantella_range.PLUGIN]
             return self.watch if self.plugin else None
+        elif (kind, name) == ("quest", "getquest"):
+            assert args == ["MantellaConversation"]
+            return self.talk
         elif name == "createdictionary":
             self.dicts.append({})
             return len(self.dicts) - 1
@@ -429,6 +434,23 @@ def test_the_other_players_spell():
     assert not g.talk.started and not g.said, "Skyrim Together repeats it on this PC, but it is theirs"
 
 
+def test_end_and_remove_spells():
+    a, b, friend = Actor("Lydia", 2.0), Actor("Ysolda", 2.0), Actor("Friend", 1.0)
+    g = talking(a, b)
+    g.go(g.end_spell.run("OnEffectStart", friend, friend))   # they cast it on themselves
+    g.go(g.remove_spell.run("OnEffectStart", a, friend))
+    g.wait(5)
+    assert g.talk.people == [g.me, a, b] and not g.talk.ends and not g.said, "the other player's spells are for their conversation"
+    g.go(g.remove_spell.run("OnEffectStart", a, g.me))
+    assert g.talk.people == [g.me, b] and not g.talk.ends and g.said == ["Lydia left the conversation."]
+    g.go(g.end_spell.run("OnEffectStart", g.me, g.me))
+    assert g.talk.ends == 1
+    g.talk.saved()
+    g.go(g.end_spell.run("OnEffectStart", g.me, g.me))   # nothing to end
+    g.go(g.remove_spell.run("OnEffectStart", a, g.me))
+    assert g.talk.ends == 1 and not g.talk.running
+
+
 def test_ends_when_you_walk_away():
     npc = Actor("Lydia", 2.0)
     g = talking(npc)
@@ -526,14 +548,24 @@ def test_compiler_matches_mantella():
     if not (scripts / "MantellaEffectScript.pex").is_file():
         return "skipped, Mantella isn't installed here"
     mantella_range.check_mantella(install)
-    source = (scripts / "Source" / "MantellaEffectScript.psc").read_text()
 
-    def calls(pex):   # temporaries are numbered differently
+    def calls(pex):
+        """Temporaries are numbered differently, names and strings share one spelling in a .pex, and the official compiler
+        ends every If with a jump to the next instruction."""
         def plain(a):
-            return re.sub(r"^::temp\d+$", "temp", a.lower()) if isinstance(a, papyrus.Id) else a
+            return re.sub(r"^::temp\d+$", "temp", a.lower()) if isinstance(a, str) else a
         code = pex["states"][""]["oneffectstart"]["code"]
-        return [[op, *map(plain, args)] for op, *args in code if op not in ("assign", "array_setelement")]
-    assert calls(papyrus.read_pex(papyrus.compile_script(source))) == calls(papyrus.read_pex((scripts / "MantellaEffectScript.pex").read_bytes()))
+        kept = [op not in ("assign", "array_setelement") and [op, *a] != ["jmp", 1] for op, *a in code]
+        out = []
+        for at, (op, *args) in enumerate(code):
+            if op in ("jmp", "jmpt", "jmpf"):
+                args[-1] = sum(kept[:at + args[-1]])   # where it goes, not how far
+            if kept[at]:
+                out.append([op, *map(plain, args)])
+        return out
+    for name in mantella_range.MANTELLA_SCRIPTS:
+        source = (scripts / "Source" / f"{name}.psc").read_text()
+        assert calls(papyrus.read_pex(papyrus.compile_script(source))) == calls(papyrus.read_pex((scripts / f"{name}.pex").read_bytes())), name
     return None
 
 

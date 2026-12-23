@@ -5,11 +5,14 @@
   python -I tools/mantella_range.py --out DIR  # build somewhere else, touching neither MO2 nor the recorded sha256
 
 It writes a light plugin with one quest, its script that checks the distance at the start of a conversation and watches it
-from then on (tools/mantella-range/CoopMantellaRange.psc), and a MantellaEffectScript that hands the Mantella spell to that
-quest (it replaces Mantella's file, so this mod must be above Mantella in Mod Organizer). tools/papyrus.py compiles both.
-What they do is in the scripts and in MANTELLA.md. Test: python -I tools/tests/test_mantella_range.py
+from then on (tools/mantella-range/CoopMantellaRange.psc), and the scripts of three Mantella spells: MantellaEffectScript
+hands the Mantella spell to that quest, and End Conversation and Remove NPC now ignore the other player's casts, which
+Skyrim Together repeats on this PC. They replace Mantella's files, so this mod must be above Mantella in Mod Organizer.
+tools/papyrus.py compiles all four. What they do is in the scripts and in MANTELLA.md.
+Test: python -I tools/tests/test_mantella_range.py
 
-It stops if a Mantella update changed that script: then SpellHit in CoopMantellaRange.psc must do what the new one does.
+It stops if a Mantella update changed one of the three: then ours must do what the new one does (for MantellaEffectScript,
+SpellHit in CoopMantellaRange.psc).
 Check too that MantellaConversation.psc, MantellaRepository.psc and OnSpellCast in MantellaListenerScript.psc still work as
 CoopMantellaRange.psc expects.
 """
@@ -29,12 +32,16 @@ import papyrus  # noqa: E402
 
 PROJECT = HERE.parent
 SRC = HERE / "mantella-range"
-SCRIPTS = ("CoopMantellaRange", "MantellaEffectScript")
+MANTELLA_SCRIPTS = {   # those we replace: sha1 of Mantella 0.14's .psc
+    "MantellaEffectScript": "8623a217c28765045e6285a339ae4ab34e64f1c0",
+    "MantellaEndConversationScript": "e39e0e854c2e1d8ab610144a118ff96369b1d333",
+    "MantellaRemoveNpcEffect": "491c106c86effc129397ba14da90730135d3856b",
+}
+SCRIPTS = ("CoopMantellaRange", *MANTELLA_SCRIPTS)
 MOD_NAME = "Co-op Mantella Range"
 PLUGIN = MOD_NAME + ".esp"
 SHA_FILE = PROJECT / "modlist" / "mantella-range.sha256"
 MANTELLA_QUEST = 0x03D41A   # MantellaConversation in Mantella.esp, with the script of that name
-MANTELLA_SCRIPT = "8623a217c28765045e6285a339ae4ab34e64f1c0"   # sha1 of Mantella 0.14's MantellaEffectScript.psc
 
 
 def plugin() -> bytes:
@@ -68,9 +75,10 @@ def plugin() -> bytes:
 
 
 def check_mantella(install: Path = PROJECT) -> None:
-    theirs = install / "MO2" / "mods" / "Mantella" / "Scripts" / "Source" / "MantellaEffectScript.psc"
-    if theirs.is_file() and hashlib.sha1(theirs.read_bytes()).hexdigest() != MANTELLA_SCRIPT:
-        raise SystemExit(f"Mantella changed {theirs.name}: update tools/mantella-range/{theirs.name} and MANTELLA_SCRIPT first")
+    for name, sha1 in MANTELLA_SCRIPTS.items():
+        theirs = install / "MO2" / "mods" / "Mantella" / "Scripts" / "Source" / f"{name}.psc"
+        if theirs.is_file() and hashlib.sha1(theirs.read_bytes()).hexdigest() != sha1:
+            raise SystemExit(f"Mantella changed {theirs.name}: update tools/mantella-range/{theirs.name} and MANTELLA_SCRIPTS first")
 
 
 def build(out: Path) -> dict[str, str]:

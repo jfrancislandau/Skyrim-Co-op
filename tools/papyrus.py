@@ -28,6 +28,7 @@ SIGNATURES = {
     ("objectreference", "isdeleted"): (False, "Bool", []),
     ("objectreference", "moveto"): (False, "None", [("ObjectReference", None), ("Float", 0.0), ("Float", 0.0), ("Float", 0.0), ("Bool", True)]),
     ("globalvariable", "getvalue"): (False, "Float", []),
+    ("quest", "getquest"): (True, "Quest", [("String", None)]),
     ("quest", "isobjectivedisplayed"): (False, "Bool", [("Int", None)]),
     ("quest", "setobjectivedisplayed"): (False, "None", [("Int", None), ("Bool", True), ("Bool", False)]),
     ("quest", "setactive"): (False, "None", [("Bool", True)]),

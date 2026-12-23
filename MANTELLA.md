@@ -252,8 +252,8 @@ inside Mantella's voice folder.
   seen in the game): Skyrim Together repeats a player's spell on the other PC, and
   Mantella's own script would start a conversation there too. If both PCs run the voices,
   a second Mantella would answer. The spell now counts only on the PC of the player who
-  casts it. Mantella's *End Conversation* and *Remove NPC* spells have the same problem and
-  aren't fixed: they could end the other player's own conversation. Walking away doesn't.
+  casts it. The same goes for Mantella's *End Conversation* and *Remove NPC* spells, which
+  could have ended the other player's own conversation.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);
