@@ -22,6 +22,8 @@ function element(tag) {
   e.removeChild = (c) => { assert(e.children.includes(c)); e.children.splice(e.children.indexOf(c), 1); };
   e.addEventListener = (name, fn) => { e.listeners[name] = fn; };
   e.all = () => e.children.flatMap((c) => [c, ...c.all()]);
+  e.box = { top: 0, bottom: 0, left: 0, right: 0, height: 0 };
+  e.getBoundingClientRect = () => e.box;
   e.querySelector = (q) => e.all().find((c) => c.className.split(" ").includes(q.slice(1))) || null;
   return e;
 }
@@ -34,6 +36,7 @@ function makeEnv(options) {
   for (const n of ["connect", "disconnect", "launchParty", "acceptPartyInvite", "createPartyInvite", "leaveParty", "changePartyLeader"]) bridge[n] = () => {};
   const document = { createElement: element, head: element("head"), body: element("body") };
   document.body.appendChild(element("app-root"));
+  document.querySelector = (q) => document.body.querySelector(q);
   const env = { store: o.store, file: null, loads: 0, document, menu };
   const append = document.head.appendChild;
   document.head.appendChild = (e) => {
@@ -57,6 +60,7 @@ function makeEnv(options) {
     },
     setTimeout: (fn, ms) => { timers.push({ id: nextId, at: now + ms, fn }); return nextId++; },
     clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
+    innerHeight: 1080, getComputedStyle: () => ({ fontSize: "16px" }), addEventListener: (name, fn) => { env.resized = fn; },
     Date: { now: () => now }, JSON, Object, Array, String, parseInt, Math,
   };
   ctx.window = ctx;
@@ -143,7 +147,7 @@ test("F2 shows everything, side activities under one heading, and what didn't fi
   assert.strictEqual(e.panel(), null);
   e.fire("activate");
   assert.strictEqual(e.panel().className, "all");
-  assert.deepStrictEqual(e.lines(), [HEAD, "Before the Storm", STORM.o[0], "Miscellaneous", "Kill the giant", "x", "y", "z", "+2 more quests"]);
+  assert.deepStrictEqual(e.lines(), [HEAD, "Miscellaneous", "x", "y", "z", "Kill the giant", "Before the Storm", STORM.o[0], "+2 more quests"]);
   assert.deepStrictEqual(e.panel().all().filter((c) => /^quest/.test(c.className)).map((c) => c.className), ["quest tracked", "quest tracked"]);
   e.panel().querySelector(".list").scrollTop = 40;
   e.write({ Anna: log([STORM]) });
@@ -175,6 +179,112 @@ test("Keep on screen stays, across restarts too, and can be taken back", () => {
   again.panel().children.find((c) => c.tag === "button").listeners.click();
   again.fire("deactivate");
   assert.strictEqual(again.panel(), null);
+});
+
+test("a ticked side quest is in the short list: the first 15 s, and with Keep on screen", () => {
+  const quests = [STORM, quest("A", "a1"), quest("B", "b1"), quest("C", "c1"), quest("", "Kill the giant", false, 6), quest("", ["Collect the bounty"], true, 6),
+                  quest("", "Deliver the letter", false, 6)];
+  const few = [HEAD, "Miscellaneous", "Collect the bounty", "Kill the giant", "+1 more", "Before the Storm", STORM.o[0], "A", "a1", "+2 more quests (F2)"];
+  const e = makeEnv({ store: { "coop-quest-view.keep": "1" } });
+  e.write({ Anna: log(quests) });
+  e.join();
+  e.advance(3100);
+  assert.deepStrictEqual(e.lines(), few);
+  e.advance(60000);
+  assert.deepStrictEqual(e.lines(), few);
+  const none = makeEnv();   // nothing ticked there: after the quests, as in the journal
+  none.write({ Anna: log(quests.map((q) => Object.assign({}, q, { a: 0 }))) });
+  none.join();
+  none.advance(3100);
+  assert.deepStrictEqual(none.lines(), [HEAD, "Before the Storm", STORM.o[0], "A", "a1", "B", "b1", "+2 more quests (F2)"]);
+});
+
+test("a loading screen (exitGame, enterGame) neither forgets the list nor shows it again", () => {
+  const e = makeEnv();
+  e.write({ Anna: log([STORM]) });
+  e.join();
+  e.advance(30000);
+  for (const away of [0, 20, 8000, 120000]) {   // a frame, a door, a long one
+    e.fire("exitGame");
+    e.advance(away);
+    e.fire("enterGame");
+    assert.strictEqual(e.panel(), null);
+    e.advance(5000);
+    assert.strictEqual(e.panel(), null);
+  }
+  e.fire("activate");
+  assert.deepStrictEqual(e.lines(), [HEAD, "Before the Storm", STORM.o[0]]);
+  e.fire("exitGame");
+  assert.strictEqual(e.panel(), null);
+});
+
+test("a door in the middle of the 15 s: the rest comes after it, and so does what the leader did meanwhile", () => {
+  const e = makeEnv();
+  e.write({ Anna: log([STORM]) });
+  e.join();
+  e.advance(3100 + 5000);
+  e.fire("exitGame");
+  assert.strictEqual(e.panel(), null);
+  e.advance(20000);
+  e.fire("enterGame");
+  assert(e.panel());
+  e.advance(9000);
+  assert(e.panel());
+  e.advance(1500);
+  assert.strictEqual(e.panel(), null);
+  e.fire("exitGame");
+  e.write({ Anna: log([STORM, quest("New", "n1")]) });
+  e.advance(20000);
+  assert.strictEqual(e.panel(), null);
+  e.fire("enterGame");
+  assert.deepStrictEqual(e.lines(), [HEAD, "New", "n1", "Before the Storm", STORM.o[0]]);
+  e.advance(14000);
+  assert(e.panel());
+  e.advance(1500);
+  assert.strictEqual(e.panel(), null);
+});
+
+test("a real disconnect, or a leader who is gone, does clear the list", () => {
+  for (const gone of [["disconnect"], ["playerDisconnected", 2, "Anna"], ["partyInfo", [1], 1]]) {
+    const e = makeEnv();
+    e.write({ Anna: log([STORM]) });
+    e.join();
+    e.advance(5000);
+    e.fire("exitGame");
+    e.fire(...gone);
+    e.fire("enterGame");
+    assert.strictEqual(e.panel(), null);
+    e.fire("activate");
+    assert.strictEqual(e.panel(), null);
+    e.fire("deactivate");
+    e.join();
+    assert(e.panel());   // news again
+  }
+});
+
+test("it stands between Skyrim's messages, the party list and the bars, wherever the party list is", () => {
+  const e = makeEnv();
+  const party = element("div");
+  party.className = "group-container";
+  e.document.body.appendChild(party);
+  e.write({ Anna: log([STORM]) });
+  e.join();
+  const fit = () => { e.advance(3100); return [e.panel().style.bottom, e.panel().style.maxHeight]; };
+  assert.deepStrictEqual(fit(), ["192px", "650px"]);   // no party list drawn: 22% down to 12 lines from the bottom
+  e.panel().box = { left: 19, right: 441 };
+  party.box = { top: 32, bottom: 330, left: 0, right: 307, height: 298 };
+  assert.deepStrictEqual(fit(), ["192px", "550px"]);
+  party.box = { top: 32, bottom: 330, left: 1600, right: 1907, height: 298 };   // moved to the right in STR's settings
+  assert.deepStrictEqual(fit(), ["192px", "650px"]);
+  party.box = { top: 750, bottom: 1048, left: 0, right: 307, height: 298 };   // bottom left
+  assert.deepStrictEqual(fit(), ["338px", "504px"]);
+  party.box = { top: 32, bottom: 330, left: 0, right: 307, height: 298 };
+  e.fire("activate");
+  assert.deepStrictEqual(fit(), ["436px", "306px"]);   // above STR's menu and chat
+  assert.strictEqual(e.panel().style.fontSize, "18px");
+  e.ctx.innerHeight = 2160;
+  e.resized();
+  assert.deepStrictEqual([e.panel().style.bottom, e.panel().style.fontSize], ["760px", "37px"]);
 });
 
 test("the leader, and someone without a party, see nothing", () => {

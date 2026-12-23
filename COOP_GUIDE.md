@@ -138,7 +138,7 @@ Further apart than that, use these:
 
 ## Seeing which quests you are on
 
-The party leader's open quests, with what to do next, show on the other player's screen (top right):
+The party leader's open quests, with what to do next, show on the other player's screen (on the left, above the magicka bar):
 - **For 15 seconds** after you join, and each time the leader gets a new objective.
 - **The whole list** while you have the Skyrim Together menu open (**F2**). Quests with a small diamond are the ones the
   leader has ticked in the journal.

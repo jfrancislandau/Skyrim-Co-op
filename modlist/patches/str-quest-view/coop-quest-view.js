@@ -1,6 +1,6 @@
 /*
  * Co-op quest view for Skyrim Together Reborn's overlay (STR 1.8.4): shows the party leader's open quests and their
- * current objectives on the other players' screens, top right.
+ * current objectives on the other players' screens, at the left above the magicka bar.
  *
  * Source: modlist/patches/str-quest-view/coop-quest-view.js in the co-op project. `skymod build` copies it to
  * SkyrimTogetherReborn/UI/ and adds one <script> tag to index.html (install.json "patches"), on both PCs. It loads
@@ -11,6 +11,8 @@
  *
  * What the player sees: a few lines for 15 s when the list first arrives and when the leader gets a new objective, and
  * the whole list while the F2 menu is open. "Keep on screen" there leaves the few lines up. The leader sees nothing new.
+ * The top right belongs to the Spell Hotkeys window, so the panel stands on the left and grows upwards: away from
+ * Skyrim's messages, the party list and Compass Navigation Overhaul's quest list, which all start at the top.
  *
  * How: the Co-op Quest View plugin (tools/quest-view) sends each player's journal to the others and writes what it gets
  * to ../logs/coop-quest-data.js, one call of coopQuestData(). This script loads that file again every few seconds.
@@ -40,7 +42,8 @@
     from: null,        // whose list is shown
     quests: null,      // [{name, tracked, objectives: [{text, fresh}], fresh}]
     more: 0,
-    flashUntil: 0,
+    flashUntil: 0,     // show the few lines until then
+    flashLeft: 0,      // ms of that still to come after a loading screen
     keep: false
   };
   try { s.keep = localStorage.getItem(KEEP_KEY) === "1"; } catch (e) { /* no storage: just not remembered */ }
@@ -52,7 +55,7 @@
 
   function source() {   // whose quests to show: {name, log}, or {name} when nothing came yet
     var peers = s.data ? s.data.peers : [];
-    if (!s.inGame || !s.connected) {
+    if (!s.connected) {
       return null;
     }
     if (s.data && s.data.test) {
@@ -83,13 +86,20 @@
       }
       var side = q.t === 6 || !q.n;   // the journal lists these by objective, under one heading
       var quest = side ? misc : { name: String(q.n), tracked: false, objectives: [] };
+      var objectives = q.o.map(function (text) { return { text: String(text), fresh: false }; });
+      if (q.a && !quest.tracked) {   // the ticked side quest goes before the others
+        quest.objectives = objectives.concat(quest.objectives);
+      } else {
+        quest.objectives = quest.objectives.concat(objectives);
+      }
       quest.tracked = quest.tracked || !!q.a;
-      q.o.forEach(function (text) { quest.objectives.push({ text: String(text), fresh: false }); });
       if (!side) {
         quests.push(quest);
       }
     });
-    if (misc.objectives.length) {
+    if (misc.tracked) {
+      quests.unshift(misc);   // or the short list could leave out the very quest the leader is on
+    } else if (misc.objectives.length) {
       quests.push(misc);
     }
     return { quests: quests, more: message.more > 0 ? Math.floor(message.more) : 0 };
@@ -111,12 +121,21 @@
     return any;
   }
 
+  function flash(ms) {
+    if (!s.inGame) {
+      s.flashLeft = ms;   // nobody would see it now
+      return;
+    }
+    s.flashUntil = Date.now() + ms;
+    setTimeout(render, ms + 50);
+  }
+
   function update() {
     var from = source();
     if (!from || from.log === undefined) {
       s.from = from;
       s.quests = null;
-      s.flashUntil = 0;
+      s.flashUntil = s.flashLeft = 0;
       render();
       return;
     }
@@ -125,8 +144,7 @@
       var list = parse(from.log);
       if (list) {
         if (markFresh(list.quests, same ? s.quests : null)) {
-          s.flashUntil = Date.now() + FLASH;
-          setTimeout(render, FLASH + 50);
+          flash(FLASH);
         }
         s.quests = list.quests;
         s.more = list.more;
@@ -138,19 +156,19 @@
 
   // ---------------------------------------------------------------- the panel
   var CSS = [
-    "#coop-quests{position:fixed;top:12vh;right:1vw;width:22vw;min-width:16rem;color:#ddd;text-shadow:1px 1px 2px #000;",
-    "font-size:1.15rem;pointer-events:none;display:flex;flex-direction:column;max-height:60vh}",
-    "#coop-quests.few{padding:.6rem .8rem;background:rgba(0,0,0,.5)}",
-    "#coop-quests.all{padding:.8rem;background:rgba(0,0,0,.75);border:2px solid #808081;pointer-events:auto}",
-    "#coop-quests .head{color:#fff;font-size:1.3rem;padding-bottom:.5rem;border-bottom:1px solid rgba(255,255,255,.35);flex:none}",
+    "#coop-quests{position:fixed;left:1vw;width:22vw;min-width:14em;color:#ddd;text-shadow:1px 1px 2px #000;",
+    "pointer-events:none;display:flex;flex-direction:column}",
+    "#coop-quests.few{padding:.5em .7em;background:rgba(0,0,0,.5)}",
+    "#coop-quests.all{padding:.7em;background:rgba(0,0,0,.75);border:2px solid #808081;pointer-events:auto}",
+    "#coop-quests .head{color:#fff;font-size:1.13em;padding-bottom:.4em;border-bottom:1px solid rgba(255,255,255,.35);flex:none}",
     "#coop-quests .list{overflow:hidden;min-height:0}",
     "#coop-quests.all .list{overflow-y:auto}",
-    "#coop-quests .quest{margin-top:.6rem;color:#fff}",
+    "#coop-quests .quest{margin-top:.5em;color:#fff}",
     "#coop-quests .tracked:before{content:'';display:inline-block;width:.45em;height:.45em;margin:0 .45em .12em .1em;",
     "background:#fff;transform:rotate(45deg)}",
-    "#coop-quests .objective,#coop-quests .note{margin-top:.3rem;padding-left:1em;line-height:1.15em}",
+    "#coop-quests .objective,#coop-quests .note{margin-top:.25em;padding-left:1em;line-height:1.15em}",
     "#coop-quests .note{color:#aaa}",
-    "#coop-quests button{flex:none;margin-top:.8rem;padding:.4rem;font-size:1rem;color:#fff;background:transparent;",
+    "#coop-quests button{flex:none;margin-top:.8em;padding:.4em;font-size:.87em;color:#fff;background:transparent;",
     "border:1px solid #808081}",
     "#coop-quests button:hover{background:rgba(255,255,255,.15)}"
   ].join("");
@@ -171,13 +189,37 @@
   }
 
   function mode() {
-    if (!s.from) {
+    if (!s.from || !s.inGame) {
       return "";
     }
     if (s.menu) {
       return "all";
     }
     return s.quests && s.quests.length && (s.keep || Date.now() < s.flashUntil) ? "few" : "";
+  }
+
+  // Between what is above and below it on the left side. Sizes from STR's styles, hudmenu.swf and TrueHUD's settings.
+  function place() {
+    if (!panel || panel.style.display === "none") {
+      return;
+    }
+    var height = window.innerHeight;
+    var rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+    var bottom = s.menu ? 0.3 * height + 7 * rem           // STR's menu buttons and chat
+                        : Math.max(0.1 * height, 12 * rem);  // the bars; STR's last five chat lines
+    var top = 0.22 * height;                               // Skyrim's own messages
+    var party = document.querySelector(".group-container");
+    var box = party && party.getBoundingClientRect();
+    if (box && box.height && box.left < panel.getBoundingClientRect().right) {   // STR's settings can move it
+      if (box.top + box.bottom < height) {
+        top = Math.max(top, box.bottom + rem / 2);
+      } else {
+        bottom = Math.max(bottom, height - box.top + rem / 2);
+      }
+    }
+    panel.style.fontSize = Math.round(Math.max(1.15 * rem, 0.017 * height)) + "px";   // STR's own size is tiny at 4K
+    panel.style.bottom = Math.round(bottom) + "px";
+    panel.style.maxHeight = Math.round(Math.max(height - top - bottom, 8 * rem)) + "px";
   }
 
   function render() {
@@ -228,8 +270,10 @@
         try { localStorage.setItem(KEEP_KEY, s.keep ? "1" : "0"); } catch (e) { /* not remembered */ }
         render();
       });
-      list.scrollTop = scrolled;
     }
+    place();
+    list.scrollTop = scrolled;
+    setTimeout(place, 500);   // the party list may only be drawn after this
   }
 
   // ---------------------------------------------------------------- the file
@@ -242,6 +286,7 @@
   };
 
   function poll() {
+    place();
     if (!s.connected || !document.head) {
       setTimeout(poll, POLL);
       return;
@@ -267,8 +312,21 @@
     });
   }
 
-  when("enterGame", function () { s.inGame = true; });
-  when("exitGame", function () { s.inGame = false; });
+  // Not only the main menu: STR also sends exitGame while a loading screen has taken the player's body away. The list
+  // stays, and the rest of the 15 s comes after it.
+  when("enterGame", function () {
+    var left = s.flashLeft;
+    s.inGame = true;
+    s.flashLeft = 0;
+    if (left) {
+      flash(left);
+    }
+  });
+  when("exitGame", function () {
+    s.inGame = false;
+    s.flashLeft = s.flashLeft || Math.max(0, s.flashUntil - Date.now());
+    s.flashUntil = 0;
+  });
   when("activate", function () { s.menu = true; });
   when("deactivate", function () { s.menu = false; });
   when("setLocalPlayerId", function (id) { s.localId = id; });
@@ -279,9 +337,15 @@
     s.names = {};
   });
   when("playerConnected", function (id, name) { s.names[id] = String(name); });
+  when("playerDisconnected", function (id) {
+    if (id === s.leader) {
+      s.leader = null;   // the server names the next one
+    }
+  });
   when("partyCreated", function () { s.leader = s.localId; });
   when("partyInfo", function (ids, leader) { s.leader = leader; });
   when("partyLeft", function () { s.leader = null; });
 
+  window.addEventListener("resize", place);
   poll();
 })();
