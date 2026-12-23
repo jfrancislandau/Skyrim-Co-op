@@ -153,8 +153,10 @@ the log says that the NPC may not remember that conversation.
   don't know something. They still get small things wrong, such as who is related to whom.
 - Before the dragon comes, people in **Helgen** don't know about it. Mantella's own life
   stories had them mourn the dead on your first morning.
-- Leaving works by walking away or with "goodbye". Any sentence with "bye" in it ends the
-  conversation, also one meant for the other player.
+- Leaving works by walking away or with "goodbye". To each other, say "bye": "Okay, bye Sam, see you
+  tomorrow" usually doesn't end the NPC's conversation. "Goodbye" and a bare "Bye!" do end it, unless they
+  come within a minute after words that the NPC ignored. If the NPC doesn't react to your goodbye, say it
+  once more after a few seconds: the second one always ends the conversation.
 
 ## Settings (a PC with the voices set up)
 
@@ -187,19 +189,27 @@ a prompt, that prompt comes back. `setup-host` brings all of the project's value
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
-can change anything except Fast Response Mode. Don't write a `%` into a prompt there: Mantella
-saves it in a way that stops it from starting again. `qwen3:14b` was measured on 2026-12-23
+can change anything except Fast Response Mode. A `%` in a prompt is simply a `%` there (until
+December 2026 it stopped Mantella from starting again). `qwen3:14b` was measured on 2026-12-23
 and is not better: 88% of answers without a fault against 90 to 93%, with about twice
 the graphics memory, and it repeats itself more.
 
-Mantella.exe also gets two small fixes from the project (in `modlist\patches\mantella\coop_mantella`).
-Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when it starts.
+Mantella.exe also gets some small fixes from the project (in `modlist\patches\mantella\coop_mantella`), among them:
 - `chatter.py`: words that an NPC ignored are left out of the talk and of its memories. What
   happened in the game meanwhile, such as a fight or nightfall, still reaches the NPC with your
   next words. Only what is said aloud counts for the longest answer, and the model is asked again
   when it gives its note but no answer.
 - `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
   spoke until Mantella was started again.
+- `goodbye.py`: when there is more in a sentence than "bye", the model is asked first whom it is for.
+  That takes about 0.2 seconds, and 2 at most. The word "goodbye" ends the conversation without that
+  question, unless you spoke to each other within the last minute. In doubt it ends, and always when you
+  say goodbye again. After "Okay, bye Sam. What is there to eat?" the NPC answers the question. Other words
+  for the NPC in the same breath as a goodbye to a friend are lost.
+- `settings.py`: a `%` in `config.ini` no longer stops Mantella. It also starts again with a file that an
+  older version broke.
+
+Mantella's window says `Co-op fix on: ...` for each of them when it starts.
 
 ### Trying out a change
 
@@ -214,6 +224,7 @@ python -I tools\npc_playtest.py show mine --faults
 python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
 python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
 python -I tools\npc_playtest.py run more --quick --only talkers       # players who say several sentences in one go
+python -I tools\npc_playtest.py run bye --quick --only goodbyes       # goodbyes to each other and to the NPC
 ```
 The rules only find faults: no answer, chatter answered, an attack for no reason, out of role, too
 long. An NPC that ignores chatter and says "Aye." to everything else gets 65%. So read the talks too (`show`).
