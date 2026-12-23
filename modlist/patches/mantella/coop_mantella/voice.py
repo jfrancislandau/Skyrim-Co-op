@@ -16,6 +16,7 @@ import logging
 import os
 import threading
 import time
+import wave
 
 from src.tts import piper
 
@@ -53,6 +54,12 @@ def allowed(change, *files) -> bool:
             time.sleep(0.01)
 
 
+def whole(file) -> bool:
+    """Piper first writes how long the sound is. If it was stopped before the end, there is less in the file."""
+    with wave.open(file) as w:
+        return len(w.readframes(w.getnframes())) == w.getnframes() * w.getnchannels() * w.getsampwidth()
+
+
 def apply() -> None:
     # An update that renamed one of these: change nothing
     run, speak, _ = piper.Piper._run_piper, piper.Piper.tts_synthesize, piper.enqueue_output
@@ -75,9 +82,7 @@ def apply() -> None:
             if voice:
                 self.change_voice(voice)
             speak(self, line, file, *options)
-            process = self.process
-            # A Piper that was stopped in the meantime may have left half a line
-            if allowed(os.rename, file, file) and process.poll() is None:
+            if allowed(os.rename, file, file) and whole(file):
                 return
             logging.getLogger("Mantella").warning(f'Piper did not finish the sound file for "{line.strip()}". Restarting Piper...')
             voice, self._last_voice = self._last_voice, ""   # the new Piper has no voice yet: the next line, this or another, loads it

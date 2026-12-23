@@ -33,7 +33,7 @@ PARTS = {"log not read": "    piper.Piper._run_piper = run_piper\n",   # the lin
 BENCH = r'''"""Test only: Mantella's Piper says one line, changes voice, says many lines, changes voice again. Then some lines whose sound
 file is opened as soon as Piper makes it and stays open for a while: without that, Mantella meets an open file only once in
 some hundred lines. Then Mantella stops."""
-import ctypes, json, os, threading, time, traceback
+import ctypes, json, os, threading, time, traceback, wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -101,7 +101,11 @@ def test():
             tts.process.wait()
         took, file = say(a, f"This is line {n}.")
         slow.append(took)
-        lost += not os.path.exists(file)
+        if os.path.exists(file):
+            with wave.open(file) as w:
+                lost += len(w.readframes(w.getnframes())) < w.getnframes() * w.getsampwidth()   # cut off
+        else:
+            lost += 1
         other.join()
     result |= {"held lines": len(slow), "lost": lost, "slowest held": max(slow, default=0), "restarts at": restarts}
     tts.process.kill()
@@ -182,8 +186,9 @@ def main() -> int:
     shown = {"Piper stands still": len(unread["restarts at"]) >= 2 and unread["slowest"] > 5,
              "slow voice change": half["queue"] > 2 * len(texts) and half["change after all"] > fixed["change after all"] + 1,
              "lost lines": early["lost"] >= 5}
-    # 3 seconds is over the limit of 2. For that line and the two where Piper is stopped: a restart, and the line comes all the same
-    good = (fixed["restarts at"] == ["held lines"] * 3 and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
+    # 3 seconds is over the limit of 2: a restart, and the line comes all the same. Piper stopped in the middle of a line: a restart
+    # for that line, if its file was cut off. Piper gone before a line: a restart
+    good = (fixed["restarts at"] in (["held lines"] * 2, ["held lines"] * 3) and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
             and not fixed["lost"] and fixed["slowest held"] < 8)
     for fault, seen in shown.items():
         print(f"without its part of the fix, {fault}:", "yes" if seen else "NO: did Mantella change?")
