@@ -3785,6 +3785,41 @@
       "notes": "On 1.6.1130+ SkyUI inserts Installed Content (and Mod Manager when the engine asks; not here) at position 4, giving 9 System entries, but the centered list shows only 8 with the first one highlighted, so Quit was hidden below the window until scrolled. Checked in game 2026-12-10."
     },
     {
+      "id": "spell-hotkeys",
+      "name": "Spell Hotkeys (generated: spells on mouse buttons and number keys)",
+      "nexus_mod_id": null,
+      "url": "https://github.com/jfrancislandau/Skyrim-Co-op",
+      "file_hint": "Built by tools/spell_hotkeys.py from tools/spell-hotkeys against SKSE's source.",
+      "version": "local",
+      "category": "ui",
+      "wish": "3. Magic: spells on mouse buttons",
+      "tier": "recommended",
+      "kind": "skse_plugin",
+      "plugins": [],
+      "skse_dlls": [
+        "SpellHotkeys.dll"
+      ],
+      "requires": [
+        "skse",
+        "skyui"
+      ],
+      "optional_requires": [],
+      "conflicts": [],
+      "patch_for": [],
+      "install_order": 156,
+      "load_after": [],
+      "coop": {
+        "verdict": "unknown",
+        "notes": "Equips through the game functions Skyrim Together already watches, like choosing the spell in the menu. Read from its source; not yet tested with two players.",
+        "source": "https://github.com/tiltedphoques/TiltedEvolution"
+      },
+      "must_match_between_players": true,
+      "size_gb": 0.0003,
+      "game_version_support": "1.6.1170 only (fixed addresses, compared with the Address Library at build time); SKSE refuses it on any other version.",
+      "names_verified": true,
+      "notes": "Keys are saved per character in the SKSE co-save. Log: Documents/My Games/Skyrim Special Edition/SKSE/SpellHotkeys.log."
+    },
+    {
       "id": "simple-timed-block",
       "name": "Simple Timed Block",
       "nexus_mod_id": 130763,

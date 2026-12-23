@@ -4,6 +4,7 @@
 +TexGen Output
 +xLODGen Output
 +SkyUI System Menu Order
++Spell Hotkeys
 +STR Behavior Configs
 +Loot Patches
 +Co-op Conflict Resolution

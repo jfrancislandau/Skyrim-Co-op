@@ -3552,6 +3552,13 @@
       "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with the Installed Content and Mod Manager inserts moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
     },
     {
+      "id": "spell-hotkeys",
+      "mo2_name": "Spell Hotkeys",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/spell_hotkeys.py --check (our own SKSE DLL, source in tools/spell-hotkeys; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game or SkyUI update."
+    },
+    {
       "id": "xlodgen-output",
       "mo2_name": "xLODGen Output",
       "generated": true,

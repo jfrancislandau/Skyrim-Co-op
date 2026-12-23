@@ -80,6 +80,28 @@ Use this when the usual host's connection can't take visitors, for example a pho
 2. The start is **Alternate Perspective** (no Helgen cart). Both players start the same way and **finish the start before connecting**. Disconnect (F2) in your current game before you start the new one, so auto-join stays paused during the start.
 3. Connect by hand, which turns auto-join back on. The host's game forms the party. Keep the **same party leader (the host) for the whole playthrough**.
 
+## Spells on mouse buttons and keys
+
+Put a spell, power or shout on a mouse button once, then switch to it without opening a menu.
+
+**Put it on a button:** open the magic menu, highlight the spell and press the button. A message at the top left confirms it. Press the same button on the same spell again to take it off, or on another spell to replace it.
+
+**While playing:**
+
+| Press | What happens |
+|---|---|
+| Tap | Spell in the right hand |
+| Tap again | The same spell in both hands |
+| Hold (a third of a second) | Spell in the left hand |
+| Any press on a power or shout | Ready on your shout key |
+
+- **Buttons that work:** the side buttons (Mouse 4 to 8), `1` to `0`, `-`, `=`, the number pad (except `*` and Enter) and F13 to F15. Many gaming mice send number keys from their thumb buttons; those work as they are.
+- **A button the game already uses** (Settings > Controls) is refused, and the message says what uses it.
+- **The game's own favorites hotkeys** still work on `1` to `8`. If a key has both, the spell you put on it in the magic menu wins. Setting that key again in the favorites menu gives it back to the game.
+- Buttons are saved with your character: each save remembers its own.
+
+This is the generated **Spell Hotkeys** mod. Both PCs need it (the mod check compares it), but each player picks their own buttons.
+
 ## House rules (these prevent desync and crashes)
 
 - The **leader** talks to quest NPCs, picks up quest items, and enters quest areas first.
