@@ -34,10 +34,18 @@ function makeEnv(options) {
   const timers = [], native = new Map(), menu = [];
   const bridge = { on: (name, fn) => { if (!native.has(name)) native.set(name, fn); } };
   for (const n of ["connect", "disconnect", "launchParty", "acceptPartyInvite", "createPartyInvite", "leaveParty", "changePartyLeader"]) bridge[n] = () => {};
-  const document = { createElement: element, head: element("head"), body: element("body") };
+  // Heights as the browser gives them, roughly: 1.4 em a line in the list, 3.5 em for the title and the edges, 3 em for the button.
+  const em = () => parseFloat(document.body.children.find((c) => c.id === "coop-quests").style.fontSize);
+  const createElement = (tag) => {
+    const e = element(tag);
+    Object.defineProperty(e, "scrollHeight", { get: () => 1.4 * em() * e.children.length });
+    Object.defineProperty(e, "offsetHeight", { get: () => (e.id === "coop-quests" ? (e.className === "all" ? 6.5 : 3.5) * em() : 0) });
+    return e;
+  };
+  const document = { createElement, head: element("head"), body: element("body") };
   document.body.appendChild(element("app-root"));
   document.querySelector = (q) => document.body.querySelector(q);
-  const env = { store: o.store, file: null, loads: 0, document, menu };
+  const env = { rem: 16, store: o.store, file: null, loads: 0, document, menu };
   const append = document.head.appendChild;
   document.head.appendChild = (e) => {
     append(e);
@@ -60,7 +68,7 @@ function makeEnv(options) {
     },
     setTimeout: (fn, ms) => { timers.push({ id: nextId, at: now + ms, fn }); return nextId++; },
     clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
-    innerHeight: 1080, getComputedStyle: () => ({ fontSize: "16px" }), addEventListener: (name, fn) => { env.resized = fn; },
+    innerWidth: 1920, innerHeight: 1080, getComputedStyle: () => ({ fontSize: env.rem + "px" }), addEventListener: (name, fn) => { env.resized = fn; },
     Date: { now: () => now }, JSON, Object, Array, String, parseInt, Math,
   };
   ctx.window = ctx;
@@ -262,29 +270,84 @@ test("a real disconnect, or a leader who is gone, does clear the list", () => {
   }
 });
 
+// STR's party list, as the browser measures it.
+function partyList(e) {
+  const list = element("div");
+  list.className = "group-container";
+  e.document.body.appendChild(list);
+  return { list, at: (left, top, width, height) => { list.box = { left, top, right: left + width, bottom: top + height, height }; } };
+}
+function rect(e) {
+  const p = e.panel().style, px = (x) => { assert(/^-?\d+px$/.test(x), x); return parseInt(x, 10); };
+  const bottom = e.ctx.innerHeight - px(p.bottom);
+  return { left: px(p.left), right: px(p.left) + px(p.width), top: bottom - px(p.maxHeight), bottom, font: px(p.fontSize) };
+}
+
 test("it stands between Skyrim's messages, the party list and the bars, wherever the party list is", () => {
   const e = makeEnv();
-  const party = element("div");
-  party.className = "group-container";
-  e.document.body.appendChild(party);
+  const party = partyList(e);
   e.write({ Anna: log([STORM]) });
   e.join();
-  const fit = () => { e.advance(3100); return [e.panel().style.bottom, e.panel().style.maxHeight]; };
-  assert.deepStrictEqual(fit(), ["192px", "650px"]);   // no party list drawn: 22% down to 12 lines from the bottom
-  e.panel().box = { left: 19, right: 441 };
-  party.box = { top: 32, bottom: 330, left: 0, right: 307, height: 298 };
-  assert.deepStrictEqual(fit(), ["192px", "550px"]);
-  party.box = { top: 32, bottom: 330, left: 1600, right: 1907, height: 298 };   // moved to the right in STR's settings
-  assert.deepStrictEqual(fit(), ["192px", "650px"]);
-  party.box = { top: 750, bottom: 1048, left: 0, right: 307, height: 298 };   // bottom left
-  assert.deepStrictEqual(fit(), ["338px", "504px"]);
-  party.box = { top: 32, bottom: 330, left: 0, right: 307, height: 298 };
+  const fit = () => { e.advance(3100); const r = rect(e); return [r.left, r.top, r.bottom]; };
+  assert.deepStrictEqual(fit(), [19, 238, 888]);   // no party list drawn: 22% down to 12 lines from the bottom
+  party.at(0, 32, 307, 298);
+  assert.deepStrictEqual(fit(), [19, 338, 888]);
+  party.at(1600, 32, 307, 298);   // moved to the right in STR's settings
+  assert.deepStrictEqual(fit(), [19, 238, 888]);
+  party.at(0, 750, 307, 298);     // bottom left
+  assert.deepStrictEqual(fit(), [19, 238, 742]);
+  party.at(0, 32, 307, 219);
   e.fire("activate");
-  assert.deepStrictEqual(fit(), ["436px", "306px"]);   // above STR's menu and chat
-  assert.strictEqual(e.panel().style.fontSize, "18px");
+  assert.deepStrictEqual(fit(), [19, 259, 644]);   // above STR's menu and chat
+  assert.strictEqual(rect(e).font, 18);
+  e.ctx.innerWidth = 3840;
   e.ctx.innerHeight = 2160;
   e.resized();
-  assert.deepStrictEqual([e.panel().style.bottom, e.panel().style.fontSize], ["760px", "37px"]);
+  assert.deepStrictEqual([rect(e).bottom, rect(e).font], [1400, 37]);
+});
+
+test("it stays on the left, off the Spell Hotkeys window, and the F2 list is usable, whatever STR's settings are", () => {
+  const many = Array.from({ length: 15 }, (_, i) => quest("Quest " + i, ["Do this", "And that"], i < 2));
+  const e = makeEnv({ store: { "coop-quest-view.keep": "1" } });
+  const party = partyList(e);
+  e.write({ Anna: log(many) });
+  e.join();
+  e.advance(3100);
+  const css = e.document.head.children.find((c) => c.tag === "style").textContent;
+  const rule = css.match(/#coop-quests\{([^}]*)\}/)[1];
+  assert(/position:fixed/.test(rule));
+  assert(!/(^|;)(left|right|top|bottom|inset|width|max-height|margin|transform|float|direction)\b/.test(rule), rule);   // place() says where
+  let cases = 0;
+  for (const [W, H] of [[1280, 720], [1280, 1024], [1920, 1080], [1920, 1200], [2560, 1080], [3840, 2160]]) {
+    for (const rem of [10, 12, 16, 20, 26]) {
+      for (const members of [0, 1, 3]) {
+        for (const x of [0, 5, 10, 20, 25, 30, 45, 60, 84]) {
+          for (const y of [2, 3, 10, 20, 30, 40, 50]) {
+            for (const menu of [false, true]) {
+              Object.assign(e.ctx, { innerWidth: W, innerHeight: H });
+              e.rem = rem;
+              party.at(x / 100 * W, y / 100 * H, 0.16 * W, members ? 0.02 * W + members * (0.022 * W + 1.9 * rem) : 0);
+              e.fire(menu ? "activate" : "deactivate");
+              const r = rect(e), key = JSON.stringify({ W, H, rem, members, x, y, menu, r });
+              const apart = (o) => r.right <= o.left || r.left >= o.right || r.bottom <= o.top || r.top >= o.bottom;
+              const style = e.panel().style;
+              assert(style.right === undefined && style.top === undefined, key);
+              assert(r.left >= 0 && r.right <= W * 2 / 3, key);              // the spell window begins there
+              assert(r.top >= 0.21 * H && r.bottom <= 0.901 * H, key);       // Skyrim's messages, the bars
+              if (members) assert(apart(party.list.box), key);
+              const upper = menu ? 0.3 * H + 6 * rem : 11.5 * rem;           // the menu's buttons and the chat; or five chat lines
+              assert(apart({ left: 0, right: rem + Math.max(0.32 * W, menu ? 31 * rem : 0), top: H - upper, bottom: H }), key);
+              const lines = (r.bottom - r.top - (menu ? 6.5 : 3.5) * r.font) / (1.4 * r.font);
+              assert(r.font >= Math.round(0.017 * H), key);
+              assert(lines >= (!menu ? 9.8 : H === 720 && rem === 26 ? 4.5 : 7), key + " " + lines);   // the short one: all ten
+              cases++;
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.strictEqual(cases, 11340);
 });
 
 test("the leader, and someone without a party, see nothing", () => {

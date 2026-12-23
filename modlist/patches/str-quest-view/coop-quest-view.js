@@ -156,7 +156,7 @@
 
   // ---------------------------------------------------------------- the panel
   var CSS = [
-    "#coop-quests{position:fixed;left:1vw;width:22vw;min-width:14em;color:#ddd;text-shadow:1px 1px 2px #000;",
+    "#coop-quests{position:fixed;color:#ddd;text-shadow:1px 1px 2px #000;",
     "pointer-events:none;display:flex;flex-direction:column}",
     "#coop-quests.few{padding:.5em .7em;background:rgba(0,0,0,.5)}",
     "#coop-quests.all{padding:.7em;background:rgba(0,0,0,.75);border:2px solid #808081;pointer-events:auto}",
@@ -198,28 +198,65 @@
     return s.quests && s.quests.length && (s.keep || Date.now() < s.flashUntil) ? "few" : "";
   }
 
-  // Between what is above and below it on the left side. Sizes from STR's styles, hudmenu.swf and TrueHUD's settings.
+  // At the left edge, or beside the party list if that takes the room there: STR's settings can move it, so it is measured.
+  // The other sizes are from STR's styles, hudmenu.swf and TrueHUD's settings.
   function place() {
     if (!panel || panel.style.display === "none") {
       return;
     }
+    var width = window.innerWidth;
     var height = window.innerHeight;
     var rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
-    var bottom = s.menu ? 0.3 * height + 7 * rem           // STR's menu buttons and chat
-                        : Math.max(0.1 * height, 12 * rem);  // the bars; STR's last five chat lines
-    var top = 0.22 * height;                               // Skyrim's own messages
+    var gap = rem / 2;
     var party = document.querySelector(".group-container");
     var box = party && party.getBoundingClientRect();
-    if (box && box.height && box.left < panel.getBoundingClientRect().right) {   // STR's settings can move it
-      if (box.top + box.bottom < height) {
-        top = Math.max(top, box.bottom + rem / 2);
-      } else {
-        bottom = Math.max(bottom, height - box.top + rem / 2);
+    var top = 0.22 * height;                                                // Skyrim's own messages
+    var floor = height - (s.menu ? 0.3 * height + 7 * rem                   // STR's menu buttons and chat
+                                 : Math.max(0.1 * height, 12 * rem));       // the bars; STR's last five chat lines
+
+    function spot(left, wide) {
+      var bottom = floor;
+      var room = floor - top;
+      if (box && box.height && box.left < left + wide && box.right > left) {   // under the party list, or over it
+        var under = floor - Math.max(top, box.bottom + gap);
+        var over = Math.min(floor, box.top - gap) - top;
+        room = Math.max(under, over);
+        bottom = under >= over ? floor : top + over;
+      }
+      if (left + wide > 0.66 * width) {
+        room = 0;   // from there on the screen is the Spell Hotkeys window's
+      }
+      return { left: left, bottom: bottom, room: room };
+    }
+    function spots(wide) {
+      return [spot(0.01 * width, wide)].concat(box ? spot(box.right + gap, wide) : []);
+    }
+    function first(list, room) {
+      return list.filter(function (x) { return x.room >= room; })[0];
+    }
+    function needs(font, wide) {
+      panel.style.fontSize = font + "px";
+      panel.style.width = Math.round(wide) + "px";
+      var list = panel.querySelector(".list");
+      var all = panel.offsetHeight - list.offsetHeight + list.scrollHeight;
+      return s.menu ? Math.min(all, 17 * font) : all;      // with F2 it scrolls: some seven lines are enough
+    }
+
+    var usual = Math.round(0.017 * height);                // STR's own size is tiny at 4K
+    var font = Math.max(Math.round(1.15 * rem), usual);
+    var wide = Math.max(0.22 * width, Math.min(14 * font, 0.28 * width));
+    var best = first(spots(wide), needs(font, wide));
+    if (!best) {                                           // narrower, and smaller text, down to the usual size
+      wide = 0.22 * width;
+      var tight = spots(wide);
+      best = first(tight, needs(usual, wide)) || tight.sort(function (a, b) { return b.room - a.room; })[0];
+      while (needs(font, wide) > best.room && font > usual) {
+        font--;
       }
     }
-    panel.style.fontSize = Math.round(Math.max(1.15 * rem, 0.017 * height)) + "px";   // STR's own size is tiny at 4K
-    panel.style.bottom = Math.round(bottom) + "px";
-    panel.style.maxHeight = Math.round(Math.max(height - top - bottom, 8 * rem)) + "px";
+    panel.style.left = Math.round(best.left) + "px";
+    panel.style.bottom = Math.round(height - best.bottom) + "px";
+    panel.style.maxHeight = Math.floor(best.room) + "px";
   }
 
   function render() {
