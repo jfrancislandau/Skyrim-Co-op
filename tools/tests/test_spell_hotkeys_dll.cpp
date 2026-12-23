@@ -187,10 +187,12 @@ static Area OnStage(Movie& movie, const std::string& parent, double x, double y)
     const std::string holder = parent + ".CoopSpellButtons", window = holder + ".window";
     for (const std::string& clip : {holder, window}) x += atof(movie.clips[clip]["_x"].c_str()), y += atof(movie.clips[clip]["_y"].c_str());
     Area area = {x, y, 0, 0};
+    CHECK(movie.clips[window]["_xscale"] == movie.clips[window]["_yscale"] && !movie.clips[holder].count("_xscale"));
+    const double scale = atof(movie.clips[window]["_xscale"].c_str()) / 100;
     for (int i = 0; movie.clips.count(window + ".part" + std::to_string(i)); i++) {
         auto& part = movie.clips[window + ".part" + std::to_string(i)];
         CHECK(!part.count("_x") || part["_x"] == "0");
-        area.w = (std::max)(area.w, atof(part["w"].c_str())), area.h = (std::max)(area.h, atof(part["h"].c_str()));
+        area.w = (std::max)(area.w, atof(part["w"].c_str()) * scale), area.h = (std::max)(area.h, atof(part["h"].c_str()) * scale);
     }
     return area;
 }
@@ -388,6 +390,17 @@ static std::string Spots() {  // the last line of the player's file
     std::string all(text, fread(text, 1, sizeof(text), file));
     fclose(file);
     return all.substr(all.find("columns"));
+}
+static int Logged(const std::string& wanted) {  // how many lines of the DLL's log have this
+    FILE* file = _wfsopen((g_documents + L"\\My Games\\Skyrim Special Edition\\SKSE\\SpellHotkeys.log").c_str(), L"rb", _SH_DENYNO);
+    if (!file) return -1;
+    std::string all;
+    for (int c; (c = fgetc(file)) != EOF;)
+        if (c != '\r') all += static_cast<char>(c);
+    fclose(file);
+    int count = 0;
+    for (size_t at = 0; (at = all.find(wanted, at)) != std::string::npos; at++) count++;
+    return count;
 }
 static void Replace(HMODULE dll, const char* library, const char* name, FARPROC ours) {  // an import of the DLL
     auto* base = reinterpret_cast<char*>(dll);
@@ -620,10 +633,16 @@ int main(int, char** args) {
     for (const char* mode : {"CartMode", "InventoryMode", "DialogueMode"}) CHECK(g_hudMovie.clips[g_hudMovie.elements[0]].count(mode) == 0);
     // where it is on the stage: under the name of a place, wherever the screen's margins put that
     CHECK(Inside(HudWindow()) && Near(HudWindow().y, 15 + 35 + 5));
-    g_placeName = 48.2, Frames(4);
+    // the log says once which area that was, and whether the game gave it
+    const std::string known = "HUD Menu: visible area 0, 0 to 1280, 720 (from Flash), place names end at ";
+    CHECK(Logged("HUD Menu: visible area") == 1 && Logged(known + "50 (from Flash)\n") == 1);
+    CHECK(Logged("MagicMenu: visible area 0, 0 to 1280, 720 (from Flash)\n") == 1);
+    g_placeName = 48.2, Frames(100);
     CHECK(Inside(HudWindow()) && Near(HudWindow().y, 48.2 + 35 + 5));
-    g_stageKnown = false, Frames(4);  // no answer from Flash: a 16:9 screen
+    CHECK(Logged("HUD Menu: visible area") == 2 && Logged(known + "83.2 (from Flash)\n") == 1);
+    g_stageKnown = false, Frames(100);  // no answer from Flash: a 16:9 screen
     CHECK(Inside(HudWindow()));
+    CHECK(Logged("HUD Menu: visible area") == 3 && Logged("HUD Menu: visible area 0, 0 to 1280, 720 (DEFAULT, no answer from Flash), place") == 1);
     g_stageKnown = true, g_placeName = 15, Frames(4);
     int painted = g_hudMovie.drawn;
     Frames(100);
@@ -644,7 +663,7 @@ int main(int, char** args) {
     Frames(4);
     CHECK(g_asked > asked);
     g_hudMovie = Movie(), g_hudReady = false, Frames(10);  // a HUD that doesn't say yet where it is
-    CHECK(g_hudMovie.clips.empty() && g_hudMovie.elements.empty());
+    CHECK(g_hudMovie.clips.empty() && g_hudMovie.elements.empty() && Logged("place names end at 83 (DEFAULT, no answer from Flash)\n") == 1);
     g_hudReady = true, Frames(4);
     CHECK(Hud().size() > 50 && g_hudMovie.elements.size() == 1 && Inside(HudWindow()));
     g_hudMovie = Movie(), g_hudMode = "CartMode", Frames(4);  // the game made a new HUD, and you are in a cart
@@ -730,6 +749,49 @@ int main(int, char** args) {
         Tap(Keyboard, 0xC7), Close(), Frames(4);
     }
     g_visible = {0, 0, 1280, 720};
+
+    // a spell on each of the 34 buttons there are, in an arrangement much too tall for the screen: one button in the
+    // first spot, one in the twelfth row, the rest without a spot. The window is drawn smaller, and clicks still find it.
+    const auto five = g_record;
+    g_record.clear();
+    for (UInt32 key = 2; key < 0x108; key++) {
+        const bool usable = key <= 0x0D || (key >= 0x47 && key <= 0x53) || (key >= 0x64 && key <= 0x66) || key == 0xB5 || key >= 0x103;
+        const UInt32 item[3] = {key, 0x12FCD, 0};
+        if (usable) g_record.insert(g_record.end(), (const char*)item, (const char*)item + sizeof(item));
+    }
+    CHECK(g_record.size() == 34 * 12);
+    g_recordRead = false, g_onLoad(&g_serialization), Open("MagicMenu", 0x12FCD), Frames(4), Tap(Keyboard, 0xC7);
+    for (int i = 0; i < 6; i++) Tap(Keyboard, 0xC9);
+    g_mouseX = MenuWindow().x + 60, g_mouseY = MenuWindow().y + 80, Tap(Mouse, 0);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xD3), Tap(Keyboard, 0xCD);  // empty every spot
+    CHECK(Spots() == "columns = 6\nspots = \n");
+    for (int i = 0; i < 6; i++) Tap(Keyboard, 0xD1);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xCB);
+    Tap(Mouse, 3);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xD0);
+    Tap(Keyboard, 3);
+    CHECK(Spots() == "columns = 1\nspots = Mouse 4, , , , , , , , , , , 2\n");
+    Tap(Keyboard, 0xC7), Frames(4);
+    Area tall = MenuWindow();
+    CHECK(Inside(tall) && tall.y + tall.h <= 630.01 && atof(g_menuMovie.clips["_root.CoopSpellButtons.window"]["_xscale"].c_str()) < 80);
+    g_mouseX = tall.x + 60, g_mouseY = tall.y + tall.h + 5;  // under the smaller window, where the full size would reach
+    CHECK(Tap(Mouse, 0) == 4 && InMenu().find("Which button is where?") == std::string::npos);
+    g_mouseX = tall.x + 3, g_mouseY = tall.y + tall.h - 3;
+    CHECK(Tap(Mouse, 0) == 0 && InMenu().find("Which button is where?") == 0);
+    Close(), Frames(4);
+    tall = HudWindow();
+    CHECK(Inside(tall) && Near(tall.y, 55) && tall.y + tall.h <= 630.01 && tall.h > 500);
+    // back to five buttons in four columns; the window has its full size again
+    Open("MagicMenu", 0x12FCD), Frames(4), Tap(Keyboard, 0xC7);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xD3), Tap(Keyboard, 0xD0);
+    for (int i = 0; i < 3; i++) Tap(Keyboard, 0xC9);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xCB);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xD3), Tap(Keyboard, 0xCD);
+    for (int i = 0; i < 40; i++) Tap(Keyboard, 0xCB);
+    Tap(Keyboard, 0x4E), Tap(Mouse, 3), Tap(Mouse, 4), Tap(Keyboard, 3);
+    CHECK(Spots() == "columns = 4\nspots = Num +, Mouse 4, Mouse 5, 2\n");
+    g_record = five, g_onRevert(&g_serialization), g_recordRead = false, g_onLoad(&g_serialization), Close(), Frames(4);
+    CHECK(Inside(HudWindow()) && g_hudMovie.clips["_root.HUDMovieBaseInstance.CoopSpellButtons.window"]["_xscale"] == "100");
 
     // a spell name with letters that mean something in the window's text
     static Object<0x100> odd;

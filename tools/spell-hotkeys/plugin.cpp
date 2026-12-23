@@ -342,8 +342,10 @@ public:
             if (!view || picture.parts.empty() || !Create(view)) return;
         }
         if (picture.parts.empty()) return SetVisible(view, false);
-        if (shown_.parts.empty() || picture.x != shown_.x || picture.y != shown_.y)
+        if (shown_.parts.empty() || picture.x != shown_.x || picture.y != shown_.y || picture.scale != shown_.scale) {
             Set(view, clip_ + "._x", picture.x), Set(view, clip_ + "._y", picture.y);
+            Set(view, clip_ + "._xscale", picture.scale * 100), Set(view, clip_ + "._yscale", picture.scale * 100);
+        }
         for (size_t i = 0; i < picture.parts.size(); i++)
             if (i >= shown_.parts.size() || !(picture.parts[i] == shown_.parts[i])) Draw(view, i, picture.parts[i]);
         for (size_t i = picture.parts.size(); i < shown_.parts.size(); i++) Call(view, PartName(i) + ".removeMovieClip", {});
@@ -356,17 +358,28 @@ public:
     const Picture& Shown() const { return shown_; }
 
     // SkyUI's menus ask Flash for the visible area in the same way. Without an answer it is a 16:9 screen.
-    Screen Frame() const {
+    Screen Frame() {
         Screen screen;
         GFxMovieView* view = View();
         if (!view) return screen;
         double x, y, w, h;
         const std::string visible = "_global.Stage.visibleRect.";
-        if (Number(view, visible + "x", x) && Number(view, visible + "y", y) && Number(view, visible + "width", w) &&
-            Number(view, visible + "height", h) && w >= 640 && h >= 360)
-            screen.left = x, screen.top = y, screen.right = x + w, screen.bottom = y + h;
+        const bool known = Number(view, visible + "x", x) && Number(view, visible + "y", y) && Number(view, visible + "width", w) &&
+                           Number(view, visible + "height", h) && w >= 640 && h >= 360;
+        if (known) screen.left = x, screen.top = y, screen.right = x + w, screen.bottom = y + h;
         // the text with the place's name ends 35 below its clip, which the game moves by the player's screen margins
-        if (hud_ && Number(view, parent_ + "._y", y) && Number(view, parent_ + ".LocationLockBase._y", h)) screen.names = y + h + 35;
+        const bool named = hud_ && Number(view, parent_ + "._y", y) && Number(view, parent_ + ".LocationLockBase._y", h);
+        if (named) screen.names = y + h + 35;
+        char line[200];
+        sprintf_s(line, "%s: visible area %g, %g to %g, %g (%s)", menu_, screen.left, screen.top, screen.right, screen.bottom,
+                  known ? "from Flash" : "DEFAULT, no answer from Flash");
+        std::string all = line;
+        if (hud_) {
+            sprintf_s(line, ", place names end at %g (%s)", screen.names, named ? "from Flash" : "DEFAULT, no answer from Flash");
+            all += line;
+        }
+        if (all != logged_) Log("%s", all.c_str());
+        logged_ = all;
         return screen;
     }
     bool Cursor(double& x, double& y) const {
@@ -380,6 +393,7 @@ private:
     const bool hud_;
     Picture shown_;
     bool visible_ = false;
+    std::string logged_;  // what the log says about the visible area
 
     GFxMovieView* View() const {
         BSFixedString name(menu_);

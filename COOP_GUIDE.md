@@ -114,7 +114,7 @@ Powers, shouts and two-handed (master) spells have no side: one press puts them 
 | Page Up / Page Down | More or fewer columns (1 to 6, 3 at the start) |
 | Home, Esc or Tab | Done |
 
-A button without a spell stays in its spot as a pale box, so the grid keeps the shape of your mouse. A button with a spell but no spot is listed below the others. The places are yours alone and count for all your characters: they are in `Documents\My Games\Skyrim Special Edition\SKSE\SpellHotkeys.ini`, not in the save. Delete that file to start over.
+A button without a spell stays in its spot as a pale box, so the grid keeps the shape of your mouse. A button with a spell but no spot is listed below the others. If that makes more rows than fit on the screen, the whole window gets smaller. The places are yours alone and count for all your characters: they are in `Documents\My Games\Skyrim Special Edition\SKSE\SpellHotkeys.ini`, not in the save. Delete that file to start over.
 
 - **Buttons that work:** the side buttons (Mouse 4 to 8), `1` to `0`, `-`, `=`, the number pad (except `*` and Enter) and F13 to F15. Many gaming mice send number keys from their thumb buttons; those work as they are.
 - **A button the game already uses** (Settings > Controls) is refused, and a message at the top left says what uses it.

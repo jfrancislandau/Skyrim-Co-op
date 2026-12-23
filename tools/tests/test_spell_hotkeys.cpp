@@ -479,13 +479,18 @@ static void SavedSpots() {
 
 // Everything stays inside its window, the window on the screen and right of the compass, and tiles don't overlap.
 static void CheckPicture(const Picture& p, const Screen& screen, bool playing) {
-    CHECK(p.x >= screen.left && p.x + p.w <= screen.right - 60 && p.y >= screen.top && p.y + p.h <= screen.bottom);
+    const double k = p.scale;
+    CHECK(k > 0.55 && k <= 1);  // the worst case (34 spells, big screen margins) is still readable
+    CHECK(p.x >= screen.left && p.x + p.w * k <= screen.right - 60 && p.y >= screen.top && p.y + p.h * k <= screen.bottom - 89.99);
     if (playing) CHECK(p.x >= screen.right - 430);  // the compass and TrueHUD's boss bars end 440 from the right
+    CHECK(p.Has(p.x + 1, p.y + 1) && p.Has(p.x + p.w * k - 1, p.y + p.h * k - 1));
+    CHECK(!p.Has(p.x + p.w * k + 1, p.y + 1) && !p.Has(p.x + 1, p.y + p.h * k + 1) && !p.Has(p.x - 1, p.y + 1) && !p.Has(p.x + 1, p.y - 1));
     for (const Part& part : p.parts)
         for (const Shape& s : part) CHECK(s.x >= 0 && s.y >= -0.5 && s.w > 0 && s.h > 0 && s.x + s.w <= p.w + 0.01 && s.y + s.h <= p.h + 0.01);
     for (size_t i = 0; i < p.areas.size(); i++) {
         const Area& a = p.areas[i];
-        CHECK(p.SpotAt(p.x + a.x + a.w / 2, p.y + a.y + a.h / 2) == a.spot);
+        for (const double at : {0.01, 0.5, 0.99}) CHECK(p.SpotAt(p.x + (a.x + a.w * at) * k, p.y + (a.y + a.h * at) * k) == a.spot);
+        CHECK(p.SpotAt(p.x + (a.x - 1) * k, p.y + (a.y + a.h / 2) * k) == -1 && p.SpotAt(p.x + (a.x + a.w / 2) * k, p.y + (a.y + a.h + 1) * k) == -1);
         for (size_t j = 0; j < i; j++) {
             const Area& b = p.areas[j];
             CHECK(a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h);
@@ -493,33 +498,65 @@ static void CheckPicture(const Picture& p, const Screen& screen, bool playing) {
     }
 }
 
+// Every way to have 1 to 34 buttons with a spell in a window: 0 columns = not arranged.
 static void PicturesFit() {
-    Session s;
-    for (Key k : kThumb) s.PressInMenu(k, kFlames);
+    std::vector<Key> all;
+    for (Key k = 1; k < kMouse + 16; k++)
+        if (CanHoldSpell(k)) all.push_back(k);
+    CHECK(all.size() == 34);
     Screen wide;
     wide.left = -213, wide.right = 1493;  // 21:9
-    for (const Screen& screen : {Screen(), wide})
-        for (int columns = 1; columns <= kMostColumns; columns++)
-            for (int filled : {0, 1, 7, 12}) {
+    int smaller = 0;
+    Session s;
+    for (int count = 1; count <= 34; count++) {
+        s.PressInMenu(all[count - 1], kFlames);
+        for (int columns = 0; columns <= kMostColumns; columns++)
+            for (int way = 0; way < (columns ? 6 : 1); way++) {
                 Arrangement spots;
-                spots.SetColumns(columns);
-                for (int i = 0; i < filled; i++) spots.Put(kThumb[i], i);
+                spots.SetColumns(columns ? columns : kUsualColumns);
+                const int most = spots.Most();
+                int used = 0;
+                const auto put = [&](int spot) { if (used < count && spot < most) spots.Put(all[used++], spot); };
+                if (columns && way == 0) for (int i = 0; i < most; i++) put(i);          // all of them, from the top
+                if (columns && way == 1) for (int i = 0; i < most; i += 2) put(i);       // with gaps
+                if (columns && way == 2) for (int i = 0; i < most; i += columns) put(i); // one in each row
+                if (columns && way == 3) put(0), put(most - 1);                          // the first and the last spot, the rest without one
+                if (columns && way == 4) put(most / 2);
+                if (columns && way == 5) for (int i = 0; i < 12; i++) put(i);            // a thumb grid, the rest without a spot
+                CHECK(spots.Columns() == (columns ? columns : kUsualColumns));
                 const auto tiles = TilesToPlay(s.game, s.keys, spots);
-                CHECK(tiles.size() == 12);
-                for (const double names : {50.0, 83.0, 100.0}) {  // the name of a place, by the player's screen margins
-                    Screen now = screen;
-                    now.names = names;
-                    const Picture playing = DrawPlaying(tiles, now);
-                    CheckPicture(playing, now, true);
-                    CHECK(playing.y > names && playing.y < names + 10);
+                CHECK(static_cast<int>(tiles.size()) == count);
+                for (const Screen& screen : {Screen(), wide}) {
+                    for (const double names : {50.0, 83.0, 100.0}) {  // the name of a place, by the player's screen margins
+                        Screen now = screen;
+                        now.names = names;
+                        const Picture playing = DrawPlaying(tiles, now);
+                        CheckPicture(playing, now, true);
+                        CHECK(playing.y > names && playing.y < names + 10);
+                        CHECK(playing.x + playing.w * playing.scale > screen.right - 84.01);  // smaller, but still at the right
+                        if (playing.scale < 1) smaller++;
+                        if (count <= 12 && way != 3) CHECK(playing.scale == 1);  // never smaller without need
+                    }
+                    CheckPicture(DrawInMenu(tiles, screen), screen, true);
+                    Arranger arranger;
+                    arranger.Start(spots);
+                    const auto arranging = [&] {
+                        return DrawArranging(TilesToArrange(s.game, s.keys, spots, arranger), spots.Columns(), arranger.Marked(),
+                                             WithoutSpot(s.keys, spots), screen);
+                    };
+                    CheckPicture(arranging(), screen, false);
+                    for (int i = 0; i < 50; i++) arranger.OnKey(spots, kDown);
+                    CheckPicture(arranging(), screen, false);
+                    Screen low = screen;
+                    low.bottom = 560;  // clicks land on the right spot in a smaller picture too
+                    CHECK(columns == 0 || columns > 3 || arranging().h < 500 || DrawArranging(TilesToArrange(s.game, s.keys, spots, arranger), spots.Columns(),
+                          arranger.Marked(), WithoutSpot(s.keys, spots), low).scale < 1);
+                    CheckPicture(DrawArranging(TilesToArrange(s.game, s.keys, spots, arranger), spots.Columns(), arranger.Marked(),
+                                               WithoutSpot(s.keys, spots), low), low, false);
                 }
-                CheckPicture(DrawInMenu(tiles, screen), screen, true);
-                Arranger arranger;
-                arranger.Start(spots);
-                CheckPicture(DrawArranging(TilesToArrange(s.game, s.keys, spots, arranger), columns, arranger.Marked(), WithoutSpot(s.keys, spots), screen), screen, false);
-                for (int i = 0; i < 50; i++) arranger.OnKey(spots, kDown);
-                CheckPicture(DrawArranging(TilesToArrange(s.game, s.keys, spots, arranger), columns, arranger.Marked(), WithoutSpot(s.keys, spots), screen), screen, false);
             }
+    }
+    CHECK(smaller > 0);
     const Picture hint = DrawInMenu({}, Screen());
     CHECK(hint.parts.size() == 1 && hint.Has(hint.x + 1, hint.y + 1) && !hint.Has(hint.x - 1, hint.y) && !Picture().Has(0, 0));
 }

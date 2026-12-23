@@ -250,13 +250,19 @@ using Part = std::vector<Shape>;  // redrawn as one, when something in it change
 struct Area { double x, y, w, h; int spot; };  // where a click means something
 
 struct Picture {
-    double x = 0, y = 0, w = 0, h = 0;  // on the screen; everything below counts from here
+    double x = 0, y = 0;  // its corner on the screen; everything below counts from there, before `scale`
+    double scale = 1;     // under 1: all of it is drawn smaller, to fit the screen
+    double w = 0, h = 0;
     std::vector<Part> parts;
     std::vector<Area> areas;
-    bool Has(double atX, double atY) const { return !parts.empty() && atX >= x && atX < x + w && atY >= y && atY < y + h; }
+    bool Has(double atX, double atY) const {
+        const double inX = (atX - x) / scale, inY = (atY - y) / scale;
+        return !parts.empty() && inX >= 0 && inX < w && inY >= 0 && inY < h;
+    }
     int SpotAt(double atX, double atY) const {
+        const double inX = (atX - x) / scale, inY = (atY - y) / scale;
         for (const Area& a : areas)
-            if (atX >= x + a.x && atX < x + a.x + a.w && atY >= y + a.y && atY < y + a.y + a.h) return a.spot;
+            if (inX >= a.x && inX < a.x + a.w && inY >= a.y && inY < a.y + a.h) return a.spot;
         return -1;
     }
 };
@@ -268,6 +274,7 @@ struct Screen { double left = 0, top = 0, right = 1280, bottom = 720, names = 83
 constexpr double kFromRight = 84;  // SkyUI's column of active effects has the corner itself
 constexpr double kFromTop = 24;
 constexpr double kUnderNames = 5;
+constexpr double kFromBottom = 90;  // the stamina bar and the arrows are down there
 constexpr double kGap = 3, kInset = 3;
 constexpr std::uint32_t kGold = 0xE6C15C, kWhite = 0xF2F2F2, kGrey = 0xA8A8A8, kBlack = 0x000000;
 
@@ -314,6 +321,12 @@ inline Part DrawTile(const Tile& tile, int columns, double left, double top, boo
     return part;
 }
 
+// At the top right. A window too tall for the screen gets smaller as a whole.
+inline void PutTopRight(Picture& picture, const Screen& screen, double fromRight, double top) {
+    picture.scale = (std::min)(1.0, (screen.bottom - kFromBottom - top) / picture.h);
+    picture.x = screen.right - fromRight - picture.w * picture.scale, picture.y = top;
+}
+
 inline double GridWidth(int columns) { return columns * (TileWidth(columns) + kGap) - kGap; }
 
 inline Picture DrawPlaying(const std::vector<Tile>& tiles, const Screen& screen) {
@@ -322,8 +335,7 @@ inline Picture DrawPlaying(const std::vector<Tile>& tiles, const Screen& screen)
     int columns = 1, rows = 1;
     for (const Tile& tile : tiles) columns = (std::max)(columns, tile.column + 1), rows = (std::max)(rows, tile.row + 1);
     picture.w = GridWidth(columns), picture.h = rows * (TileHeight(columns) + kGap) - kGap;
-    picture.x = screen.right - kFromRight - picture.w;
-    picture.y = (std::max)(screen.top + kFromTop, screen.names + kUnderNames);
+    PutTopRight(picture, screen, kFromRight, (std::max)(screen.top + kFromTop, screen.names + kUnderNames));
     for (const Tile& tile : tiles) picture.parts.push_back(DrawTile(tile, columns, 0, 0, false));
     return picture;
 }
@@ -337,7 +349,7 @@ inline Picture DrawInMenu(const std::vector<Tile>& tiles, const Screen& screen) 
     picture.parts.push_back({Box(0, top, w, 18, kBlack, 55, kGrey, 35),
                              Text(2, top + 0.4, w - 4, "Home or click: arrange buttons", 11, kGold, Shape::Center)});
     picture.w = w, picture.h = top + 18;
-    picture.x = screen.right - kFromRight - w, picture.y = screen.top + kFromTop;
+    PutTopRight(picture, screen, kFromRight, screen.top + kFromTop);
     return picture;
 }
 
@@ -365,7 +377,7 @@ inline Picture DrawArranging(const std::vector<Tile>& tiles, int columns, int ma
         y += 16;
     }
     picture.h = y + pad - 4;
-    picture.x = screen.right - kFromRight + pad - picture.w, picture.y = screen.top + kFromTop;
+    PutTopRight(picture, screen, kFromRight - pad, screen.top + kFromTop);
     picture.parts.push_back({Box(0, 0, picture.w, picture.h, kBlack, 85, kGold, 60)});
     picture.parts.push_back(words);
     for (const Tile& tile : tiles) {
