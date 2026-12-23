@@ -336,7 +336,8 @@ public:
     void Show(const Picture& picture) {
         GFxMovieView* view = View();
         // The game makes a menu anew whenever it opens, and the HUD after some loads.
-        if (!view || !IsNumber(view, clip_ + "._x")) {
+        double x = 0;
+        if (!view || !Number(view, clip_ + "._x", x)) {
             shown_ = Picture(), visible_ = false;
             if (!view || picture.parts.empty() || !Create(view)) return;
         }
@@ -354,22 +355,23 @@ public:
     }
     const Picture& Shown() const { return shown_; }
 
+    // SkyUI's menus ask Flash for the visible area in the same way. Without an answer it is a 16:9 screen.
     Screen Frame() const {
         Screen screen;
         GFxMovieView* view = View();
         if (!view) return screen;
-        const GRectF visible = view->GetVisibleFrameRect();
-        if (visible.right - visible.left >= 640 && visible.bottom - visible.top >= 360)
-            screen.left = visible.left, screen.top = visible.top, screen.right = visible.right, screen.bottom = visible.bottom;
+        double x, y, w, h;
+        const std::string visible = "_global.Stage.visibleRect.";
+        if (Number(view, visible + "x", x) && Number(view, visible + "y", y) && Number(view, visible + "width", w) &&
+            Number(view, visible + "height", h) && w >= 640 && h >= 360)
+            screen.left = x, screen.top = y, screen.right = x + w, screen.bottom = y + h;
+        // the text with the place's name ends 35 below its clip, which the game moves by the player's screen margins
+        if (hud_ && Number(view, parent_ + "._y", y) && Number(view, parent_ + ".LocationLockBase._y", h)) screen.names = y + h + 35;
         return screen;
     }
     bool Cursor(double& x, double& y) const {
         GFxMovieView* view = View();
-        GFxValue at[2];
-        if (!view || !view->GetVariable(&at[0], "_root._xmouse") || !view->GetVariable(&at[1], "_root._ymouse")) return false;
-        if (at[0].GetType() != GFxValue::kType_Number || at[1].GetType() != GFxValue::kType_Number) return false;
-        x = at[0].GetNumber(), y = at[1].GetNumber();
-        return true;
+        return view && Number(view, "_root._xmouse", x) && Number(view, "_root._ymouse", y);
     }
 
 private:
@@ -387,9 +389,11 @@ private:
     }
     std::string PartName(size_t i) const { return clip_ + ".part" + std::to_string(i); }
 
-    static bool IsNumber(GFxMovieView* view, const std::string& path) {
+    static bool Number(GFxMovieView* view, const std::string& path, double& number) {
         GFxValue value;
-        return view->GetVariable(&value, path.c_str()) && value.GetType() == GFxValue::kType_Number;
+        if (!view->GetVariable(&value, path.c_str()) || value.GetType() != GFxValue::kType_Number) return false;
+        number = value.GetNumber();
+        return true;
     }
     static void Set(GFxMovieView* view, const std::string& path, double number) {
         GFxValue value;
@@ -421,12 +425,17 @@ private:
     // The HUD keeps a list of what it is made of, and each thing in it says in which modes it shows. SkyUI's widgets
     // are in that list with these modes; so is the window, and the game hides it in menus, in a cart and so on.
     bool Create(GFxMovieView* view) {
+        // The picture's place counts from the corner of the stage, but the HUD's own clip stands in the middle of it.
+        double x = 0, y = 0;
+        if (hud_ && (!Number(view, parent_ + "._x", x) || !Number(view, parent_ + "._y", y))) return false;
         GFxValue depth;
         view->Invoke((parent_ + ".getNextHighestDepth").c_str(), &depth, static_cast<GFxValue*>(nullptr), 0);
         if (depth.GetType() != GFxValue::kType_Number) return false;  // the menu is not ready yet
         NewClip(view, parent_, name_, depth.GetNumber()), NewClip(view, holder_, "window", 1);
-        if (!IsNumber(view, clip_ + "._x")) return false;
+        double made = 0;
+        if (!Number(view, clip_ + "._x", made)) return false;
         if (hud_) {
+            Set(view, holder_ + "._x", -x), Set(view, holder_ + "._y", -y);
             for (const char* mode : {"All", "StealthMode", "Favor", "Swimming", "HorseMode", "WarHorseMode"})
                 Set(view, holder_ + "." + mode, true);
             GFxValue holder, now;

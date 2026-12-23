@@ -102,6 +102,12 @@ struct Movie {
 static Movie g_hudMovie, g_menuMovie;
 static std::string g_hudMode = "All";
 static double g_mouseX = 0, g_mouseY = 0;
+// Measured in hudmenu.swf: the HUD's own clip stands in the middle of the stage, and in it the clip with the name of a
+// place you enter. The game moves that one to the player's screen margin; the text is 356 to 4 left of it, 4 to 35 below.
+static double g_hudX = 616.65, g_hudY = 475.45, g_placeName = 15;
+static bool g_hudReady = true, g_stageKnown = true;
+struct Area { double x, y, w, h; };
+static Area g_visible = {0, 0, 1280, 720};
 static Movie& MovieOf(void* view) { return view == g_hudView ? g_hudMovie : g_menuMovie; }
 static std::string Before(const std::string& path) { return path.substr(0, path.rfind('.')); }
 static std::string After(const std::string& path) { return path.substr(path.rfind('.') + 1); }
@@ -148,6 +154,11 @@ static bool FlashCall(void* view, const std::string& path, void* result, char* a
     CHECK(drawing.count(call) && drawing.at(call) == count);
     for (UInt32 i = 0; i < count; i++) CHECK(At<UInt32>(args + 0x18 * i, 0x08) == 3);
     if (call == "beginFill") movie.clips[clip]["fill"] = Written(args), ++movie.drawn;
+    if (call == "lineTo") {  // how far the drawing goes
+        auto& own = movie.clips[clip];
+        own["w"] = std::to_string((std::max)(atof(own["w"].c_str()), At<double>(args, 0x10)));
+        own["h"] = std::to_string((std::max)(atof(own["h"].c_str()), At<double>(args + 0x18, 0x10)));
+    }
     return true;
 }
 // "Mouse 4,right,Flames | 2,left,Healing": every part of the window that has text, with ! when it is filled gold
@@ -171,13 +182,41 @@ static std::string Window(Movie& movie, const std::string& parent) {
 }
 static std::string Hud() { return Window(g_hudMovie, "_root.HUDMovieBaseInstance"); }
 static std::string InMenu() { return Window(g_menuMovie, "_root"); }
-static void* VisibleFrame(void*, float* rect) { rect[0] = 0, rect[1] = 0, rect[2] = 1280, rect[3] = 720; return rect; }
+// Where a window really is on the stage: its place in its parents', and what is drawn in it
+static Area OnStage(Movie& movie, const std::string& parent, double x, double y) {
+    const std::string holder = parent + ".CoopSpellButtons", window = holder + ".window";
+    for (const std::string& clip : {holder, window}) x += atof(movie.clips[clip]["_x"].c_str()), y += atof(movie.clips[clip]["_y"].c_str());
+    Area area = {x, y, 0, 0};
+    for (int i = 0; movie.clips.count(window + ".part" + std::to_string(i)); i++) {
+        auto& part = movie.clips[window + ".part" + std::to_string(i)];
+        CHECK(!part.count("_x") || part["_x"] == "0");
+        area.w = (std::max)(area.w, atof(part["w"].c_str())), area.h = (std::max)(area.h, atof(part["h"].c_str()));
+    }
+    return area;
+}
+static Area HudWindow() { return OnStage(g_hudMovie, "_root.HUDMovieBaseInstance", g_hudX, g_hudY); }
+static Area MenuWindow() { return OnStage(g_menuMovie, "_root", 0, 0); }
+static bool Near(double a, double b) { return a - b < 0.01 && b - a < 0.01; }
+static bool Inside(const Area& window) {  // the visible picture, left of SkyUI's active effects
+    return window.w > 50 && window.h > 15 && window.x >= g_visible.x && window.y >= g_visible.y &&
+           Near(window.x + window.w, g_visible.x + g_visible.w - 84) && window.y + window.h <= g_visible.y + g_visible.h;
+}
 
 static bool GetVariable(void* view, void* value, const char* path) {
     const std::string wanted = path;
     if (wanted == "_root._xmouse" || wanted == "_root._ymouse") {
         CHECK(view == g_view);
         At<UInt32>(value, 0x08) = 3, At<double>(value, 0x10) = wanted == "_root._xmouse" ? g_mouseX : g_mouseY;
+        return true;
+    }
+    const std::map<std::string, double> hud = {{"_root.HUDMovieBaseInstance._x", g_hudX}, {"_root.HUDMovieBaseInstance._y", g_hudY},
+                                               {"_root.HUDMovieBaseInstance.LocationLockBase._y", g_visible.y + g_placeName - g_hudY}};
+    const std::map<std::string, double> stage = {{"_global.Stage.visibleRect.x", g_visible.x}, {"_global.Stage.visibleRect.y", g_visible.y},
+                                                 {"_global.Stage.visibleRect.width", g_visible.w}, {"_global.Stage.visibleRect.height", g_visible.h}};
+    if (hud.count(wanted) || stage.count(wanted)) {
+        CHECK(stage.count(wanted) || view == g_hudView);
+        if (!(stage.count(wanted) ? g_stageKnown : g_hudReady)) return false;
+        At<UInt32>(value, 0x08) = 3, At<double>(value, 0x10) = stage.count(wanted) ? stage.at(wanted) : hud.at(wanted);
         return true;
     }
     if (wanted.find("CoopSpellButtons") != std::string::npos) {
@@ -265,7 +304,7 @@ static void BuildWorld() {
     static void* viewCalls[0x50];
     for (void*& call : playerCalls) call = Unexpected;
     for (void*& call : viewCalls) call = Unexpected;
-    playerCalls[0x99] = IsDead, viewCalls[0x11] = GetVariable, viewCalls[0x10] = SetVariable, viewCalls[0x1F] = VisibleFrame;
+    playerCalls[0x99] = IsDead, viewCalls[0x11] = GetVariable, viewCalls[0x10] = SetVariable;
     viewCalls[0x17] = Invoke;  // MSVC puts overloads in reverse: 0x16 is the one with a format string
     At<void*>(g_player, 0) = playerCalls, At<void*>(g_view, 0) = At<void*>(g_hudView, 0) = viewCalls;
     At<void*>(g_player, 0xF8) = g_process;
@@ -579,6 +618,13 @@ int main(int, char** args) {
     CHECK(g_hudMovie.elements.size() == 1 && g_hudMovie.elements[0] == "_root.HUDMovieBaseInstance.CoopSpellButtons");
     for (const char* mode : {"All", "StealthMode", "Swimming", "HorseMode"}) CHECK(g_hudMovie.clips[g_hudMovie.elements[0]].count(mode) == 1);
     for (const char* mode : {"CartMode", "InventoryMode", "DialogueMode"}) CHECK(g_hudMovie.clips[g_hudMovie.elements[0]].count(mode) == 0);
+    // where it is on the stage: under the name of a place, wherever the screen's margins put that
+    CHECK(Inside(HudWindow()) && Near(HudWindow().y, 15 + 35 + 5));
+    g_placeName = 48.2, Frames(4);
+    CHECK(Inside(HudWindow()) && Near(HudWindow().y, 48.2 + 35 + 5));
+    g_stageKnown = false, Frames(4);  // no answer from Flash: a 16:9 screen
+    CHECK(Inside(HudWindow()));
+    g_stageKnown = true, g_placeName = 15, Frames(4);
     int painted = g_hudMovie.drawn;
     Frames(100);
     CHECK(g_hudMovie.drawn == painted);  // nothing new: nothing drawn
@@ -597,10 +643,27 @@ int main(int, char** args) {
     CHECK(g_asked == asked);  // during a loading screen the player may not be there yet
     Frames(4);
     CHECK(g_asked > asked);
+    g_hudMovie = Movie(), g_hudReady = false, Frames(10);  // a HUD that doesn't say yet where it is
+    CHECK(g_hudMovie.clips.empty() && g_hudMovie.elements.empty());
+    g_hudReady = true, Frames(4);
+    CHECK(Hud().size() > 50 && g_hudMovie.elements.size() == 1 && Inside(HudWindow()));
     g_hudMovie = Movie(), g_hudMode = "CartMode", Frames(4);  // the game made a new HUD, and you are in a cart
     CHECK(g_hudMovie.elements.size() == 1 && Hud() == "" && g_hudMovie.clips[g_hudMovie.elements[0]]["_visible"] == "false");
     g_hudMovie = Movie(), g_hudMode = "All", Frames(4);
     CHECK(Hud().size() > 50);
+
+    // Home is the game's wherever nothing is being arranged: while playing, in dialogue, with the console or a message open
+    CHECK(Tap(Keyboard, 0xC7) == 4);
+    g_contexts[1] = 1;
+    CHECK(Tap(Keyboard, 0xC7) == 4);
+    for (const char* other : {"Console", "MessageBoxMenu"}) {
+        Open("MagicMenu", 0x12FCD), g_open.insert(other);
+        CHECK(Tap(Keyboard, 0xC7) == 4 && InMenu().find("Which button is where?") == std::string::npos);
+    }
+    Open("MagicMenu", 0x12FCD), At<UInt8>(g_input, 0x128) = 1;  // typing in the search box
+    CHECK(Tap(Keyboard, 0xC7) == 4);
+    At<UInt8>(g_input, 0x128) = 0, Close(), Frames(4);
+    CHECK(Hud().size() > 50 && Attacks() == "" && Spots() == "no file");
 
     // arranging, in the magic menu
     const std::string hint = "Home or click: arrange buttons";
@@ -644,6 +707,35 @@ int main(int, char** args) {
     g_menuMovie = Movie(), Open("MagicMenu", 0x12FCD), Frames(4);
     CHECK(InMenu() == hint);
     Close();
+
+    // every number of columns, on a 16:9 and on a 21:9 screen: all of the window is visible, playing and in the menu
+    g_recordRead = false, g_onLoad(&g_serialization), Frames(4);
+    for (const Area& visible : {Area{0, 0, 1280, 720}, Area{-220, 0, 1720, 720}}) {
+        g_visible = visible;
+        Open("MagicMenu", 0x12FCD), Frames(4), Tap(Keyboard, 0xC7);
+        for (int i = 0; i < 6; i++) Tap(Keyboard, 0xC9), Tap(Keyboard, 0xC9);
+        for (int columns = 6; columns >= 1; columns--) {
+            const std::string now = "columns = " + std::to_string(columns) + "\n";
+            for (int i = 0; i < 6 && Spots().find(now) != 0; i++) Tap(Keyboard, 0xD1);
+            CHECK(Spots().find(now) == 0);
+            const Area arranging = MenuWindow();
+            CHECK(arranging.x >= visible.x && arranging.x + arranging.w <= visible.x + visible.w - 60 && arranging.y >= 0 && arranging.y + arranging.h <= 720);
+            Tap(Keyboard, 0xC7), Frames(4);
+            CHECK(InMenu().find(hint) != std::string::npos && Inside(MenuWindow()) && Near(MenuWindow().y, 24));
+            Close(), Frames(4);
+            CHECK(Hud().size() > 50 && Inside(HudWindow()) && Near(HudWindow().y, 55));
+            Open("MagicMenu", 0x12FCD), Frames(4), Tap(Keyboard, 0xC7);
+        }
+        for (int i = 0; i < 6 && Spots().find("columns = 4") != 0; i++) Tap(Keyboard, 0xC9);
+        Tap(Keyboard, 0xC7), Close(), Frames(4);
+    }
+    g_visible = {0, 0, 1280, 720};
+
+    // a spell name with letters that mean something in the window's text
+    static Object<0x100> odd;
+    Spell(odd, 0x12FCD, "Fire & <Ice>", g_right, 0), Frames(4);
+    CHECK(Hud().find("Fire &amp; &lt;Ice&gt;") != std::string::npos && Hud().find("<Ice>") == std::string::npos);
+    Spell(g_flames, 0x12FCD, "Flames", g_right, 0), g_onRevert(&g_serialization), Frames(4);
 
     // the game starts again: another copy of the DLL, which knows nothing but the file
     CopyFileA(args[1], "again.dll", FALSE);

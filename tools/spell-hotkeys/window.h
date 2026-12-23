@@ -261,10 +261,13 @@ struct Picture {
     }
 };
 
-struct Screen { double left = 0, top = 0, right = 1280, bottom = 720; };  // what of the menu's area is visible
+// What of the menu's area is visible. While playing, the game writes the name of a place you enter at the top right:
+// from 356 units left of the edge, down to `names`.
+struct Screen { double left = 0, top = 0, right = 1280, bottom = 720, names = 83; };
 
 constexpr double kFromRight = 84;  // SkyUI's column of active effects has the corner itself
 constexpr double kFromTop = 24;
+constexpr double kUnderNames = 5;
 constexpr double kGap = 3, kInset = 3;
 constexpr std::uint32_t kGold = 0xE6C15C, kWhite = 0xF2F2F2, kGrey = 0xA8A8A8, kBlack = 0x000000;
 
@@ -319,7 +322,8 @@ inline Picture DrawPlaying(const std::vector<Tile>& tiles, const Screen& screen)
     int columns = 1, rows = 1;
     for (const Tile& tile : tiles) columns = (std::max)(columns, tile.column + 1), rows = (std::max)(rows, tile.row + 1);
     picture.w = GridWidth(columns), picture.h = rows * (TileHeight(columns) + kGap) - kGap;
-    picture.x = screen.right - kFromRight - picture.w, picture.y = screen.top + kFromTop;
+    picture.x = screen.right - kFromRight - picture.w;
+    picture.y = (std::max)(screen.top + kFromTop, screen.names + kUnderNames);
     for (const Tile& tile : tiles) picture.parts.push_back(DrawTile(tile, columns, 0, 0, false));
     return picture;
 }

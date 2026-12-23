@@ -506,7 +506,13 @@ static void PicturesFit() {
                 for (int i = 0; i < filled; i++) spots.Put(kThumb[i], i);
                 const auto tiles = TilesToPlay(s.game, s.keys, spots);
                 CHECK(tiles.size() == 12);
-                CheckPicture(DrawPlaying(tiles, screen), screen, true);
+                for (const double names : {50.0, 83.0, 100.0}) {  // the name of a place, by the player's screen margins
+                    Screen now = screen;
+                    now.names = names;
+                    const Picture playing = DrawPlaying(tiles, now);
+                    CheckPicture(playing, now, true);
+                    CHECK(playing.y > names && playing.y < names + 10);
+                }
                 CheckPicture(DrawInMenu(tiles, screen), screen, true);
                 Arranger arranger;
                 arranger.Start(spots);

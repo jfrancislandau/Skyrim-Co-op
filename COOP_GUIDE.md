@@ -102,7 +102,7 @@ Powers, shouts and two-handed (master) spells have no side: one press puts them 
 - **Both hands at once:** put one spell on the right and one on the left, and press both buttons.
 - A shout gets more words the longer you hold it. If your hands are down, the button raises them first.
 
-**The window at the top right** shows every button that has a spell: the button, the spell, and the hand that casts it. A gold frame means the spell is in that hand now, and the whole box turns gold while it is being cast. The window goes away with the rest of the HUD (menus, dialogue, carts, the `tm` command), and when no button has a spell. It never takes the mouse or a key while you play.
+**The window at the top right**, just below where the game writes the name of a place you enter, shows every button that has a spell: the button, the spell, and the hand that casts it. A gold frame means the spell is in that hand now, and the whole box turns gold while it is being cast. The window goes away with the rest of the HUD (menus, dialogue, carts, the `tm` command), and when no button has a spell. It never takes the mouse or a key while you play.
 
 **Put the buttons where they sit on your mouse:** open the magic menu and press **Home**, or click the window. Then press the buttons of your mouse one after the other, row by row, starting at the top left. Each one goes into the marked spot and the next spot gets marked, so 12 thumb buttons take 12 presses.
 
@@ -121,7 +121,7 @@ A button without a spell stays in its spot as a pale box, so the grid keeps the 
 - **The game's own favorites hotkeys** still work on `1` to `8`. If a key has both, the spell you put on it in the magic menu wins. Setting that key again in the favorites menu gives it back to the game.
 - Which spell is on which button is saved with your character: each save remembers its own.
 
-This is the generated **Spell Hotkeys** mod. Both PCs need it (the mod check compares it), but each player picks their own buttons.
+This is the generated **Spell Hotkeys** mod. Both PCs should have the same version, so both players click **Update** before they play. The server doesn't notice a difference (it compares only plugin names and order), but the launcher and the co-op fingerprint show it. Each player picks their own buttons.
 
 ## House rules (these prevent desync and crashes)
 
