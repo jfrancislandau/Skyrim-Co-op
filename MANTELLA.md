@@ -1,18 +1,20 @@
 # Mantella: AI NPC conversations in co-op
 
 Mantella lets you talk to NPCs by voice and they answer with generated
-dialogue and generated voices. In this setup **one PC does all the
-work**: the language model runs on the host's RTX 4090 through Ollama, and
-Mantella.exe makes the voices there. The friend's PC runs no AI. It receives
-each voiced line from the host, so **both players hear the same NPC say the
-same thing**, with subtitles and lip sync. The two PCs can swap roles for a
-session the friend hosts: see
-[When the friend's PC runs the voices](#when-the-friends-pc-runs-the-voices).
+dialogue and generated voices. A PC with the voices set up runs its own: the
+language model on its graphics card through Ollama, and Mantella.exe, which makes
+the voices. The usual host's PC (RTX 4090) is set up. Player 2's can be too: see
+[Setting up the voices on player 2's PC](#setting-up-the-voices-on-player-2s-pc).
+
+**Both players hear every NPC say the same thing**, with subtitles and lip sync,
+whoever is talking to it: the voice relay copies each new line to the other PC. A
+PC without the setup runs no AI and only receives. Who hosts the Skyrim Together
+server doesn't matter for this.
 
 ## How it works
 
 ```
- HOST PC (4090)                                              FRIEND PC
+ PC OF THE PLAYER WHO TALKS                                  THE OTHER PC
  ───────────────────────────────────────────                 ─────────────────────────────
  Skyrim ──HTTP──> Mantella.exe ──> Ollama (local model)
    ^                  │ Piper voice + FaceFX lip
@@ -27,83 +29,66 @@ session the friend hosts: see
 - Skyrim Together syncs NPC speech by sending only the **file path** and the
   subtitle text. The partner's game plays that path from its own disk.
 - `tools\mantella_mirror.py` makes each new line louder in place (see
-  Troubleshooting) and copies it to the friend's PC about 0.1 s after Mantella
+  Troubleshooting) and copies it to the other PC about 0.1 s after Mantella
   writes it. The game starts a line 0.5 s or more after the file appears, so
-  the host's game plays the louder file, and the friend's game finds the same
+  the game plays the louder file, and the other player's game finds the same
   audio at that path.
 
 ## Every session
 
-**Host:**
-1. Ollama is running (tray icon; it starts with Windows).
-2. `pwsh -File tools\start-server.ps1`, as usual. Besides the Skyrim Together
-   server, it now opens a second window, the voice relay
-   (`python -I tools\mantella_mirror.py host`). The relay prints your
-   addresses, loads the model onto the GPU, keeps it warm, and logs every line
-   it sends. Leave it open. **Ctrl+C** in it stops it and frees the VRAM. If
-   that window closes at once, the relay is already running, or port 10579 is taken.
-3. Start the game from MO2 as usual. Mantella.exe starts by itself with the game.
+Nothing extra to do: **Play** in the Skyrim Co-op window starts all of it, on both PCs.
+- Ollama, if this PC has the voices set up. Mantella.exe starts with the game.
+- The voice relay (`tools\mantella_mirror.py`), in its own window: `host` on the PC that
+  runs the server, where it waits on TCP 10579, and `join` on the other PC, where it
+  connects with the address and password from the invite. Either can start first; it
+  keeps trying. Leave the window open: it shows a line for every voice file it sends or
+  gets. **AI voices** in the Skyrim Co-op window starts it again if you closed it.
+- On a PC without the setup, `Mantella.exe` is renamed to `Mantella.exe.mohidden` on
+  purpose. Play checks this every time, because an update that reinstalls Mantella
+  brings the file back. It is outside the co-op fingerprint.
 
-**Friend** (one extra window), before connecting in game: click **AI voice relay**
-in the Skyrim Co-op launcher (the first time it asks for the host's address), or
-run in the kit folder:
+By hand, in the project folder:
 ```powershell
-python -I tools\mantella_mirror.py join 10.147.x.x --save
+python -I tools\mantella_mirror.py host                          # the PC with the server
+python -I tools\mantella_mirror.py join 203.0.113.7 --save       # the other PC: the host's address; asks for the server password
+python -I tools\mantella_mirror.py join                          # later sessions: the saved address
 ```
-Use the host's address (the one you connect to in Skyrim Together) and type
-the Skyrim Together server password when asked. `--save` remembers both, so
-later sessions are just `python -I tools\mantella_mirror.py join`. Leave the
-window open. It shows `got ...` for every line. Once it is set up, **Play** in the
-launcher starts it for you. The first run renames the
-friend's own `Mantella.exe` to `Mantella.exe.mohidden` on purpose: only one
-PC runs the backend. That file is outside the co-op fingerprint. **Play** checks
-this every time, because an update that reinstalls Mantella brings the file back.
+**Ctrl+C** in the window stops it and frees the graphics memory. If the `host` window
+closes at once, the relay is already running, or port 10579 is taken.
 
-## When the friend's PC runs the voices
+## Setting up the voices on player 2's PC
 
-When the friend hosts the session (COOP_GUIDE.md, "When player 2 hosts"), their PC
-can run Mantella as well. The roles swap: `host` runs on the friend's PC and `join` on
-the usual host's. It needs a 16 GB graphics card and a one-time setup, which
-`CLAUDE.md` in the friend's folder walks their Claude through ("Hosting from this PC"):
-Ollama, then
+It needs a 16 GB graphics card and a one-time setup, which `CLAUDE.md` in player 2's
+folder walks their Claude through ("Hosting from this PC"): Ollama, then
 ```powershell
 python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, writes Mantella's config.ini
 python -I tools\mantella_mirror.py check --reply        # must end with "all good" and "100% on the GPU"
 ```
-After that **Host this session** and **Join friend** start the right relay on each side.
-The friend then starts the conversations, with their microphone, and enters areas first
-to talk to someone there. While the usual host receives, their own `Mantella.exe` is
-hidden. It comes back when the game closes, and `host` brings it back too.
-
-**The friend hosts, but the voices aren't set up there:** Mantella stays on the 4090 PC, and
-only the relay's direction turns around: the friend's PC waits on TCP 10579 and the 4090
-PC connects out to it. The launchers do this by themselves too. By hand:
-```powershell
-python -I tools\mantella_mirror.py join --listen                   # friend, on the PC running the server
-python -I tools\mantella_mirror.py host --to 203.0.113.7 --save    # 4090 PC: the friend's address; asks for their server password
-```
-Either relay can start first; it keeps trying.
+From then on that player can talk to NPCs too, whoever hosts. Both PCs need this version
+of the relay: with an older one on either side, only the lines from the PC that hosts are shared.
 
 ## Talking to NPCs
 
-- **Only the player whose PC runs Mantella starts conversations** (normally the
-  host, who is also the party leader). Cast the
+- **Each player whose PC has the voices set up can start conversations.** Cast the
   Mantella spell on an NPC, or pick *"I want to speak with you"* in vanilla
   dialogue. Speak into your mic. The NPC answers out loud for both of you.
-- The friend talks to the host over Discord, and the host relays. Mantella
-  listens only to the host's microphone.
+- **Take turns.** While an NPC is answering you, lines from the other player's
+  conversation are left out on your PC, because both use the same two voice files.
+- A player without the setup asks the other one over Discord. Mantella
+  listens only to the microphone of the PC it runs on, and each PC's NPCs remember
+  only the conversations held there.
 - The mic is **always on** during a conversation (no push-to-talk, by choice).
-  The NPC hears everything the host says, chat with the friend included, and
+  The NPC hears everything you say, chat with the other player included, and
   answers it. That is why some replies seem off-topic. To talk privately, end
   the conversation first.
-- It only syncs for NPCs **your client owns** (normally the case when the
-  leader enters an area first, which is already a house rule). If the friend
-  hears nothing for one NPC, leave the cell and come back with the leader first.
+- It only syncs for NPCs **your client owns**: normally the player who enters an
+  area first. If the other player hears nothing for one NPC, both leave, and the
+  one who wants to talk goes back in first.
 - Turned off on purpose: actions that hand items over (`Inventory`) or move
   NPCs around (`MoveTo`, `Follow`, `TravelTo`...). They desync in co-op. Still on:
   Attack, Barter, Flee, Stand Down, End Conversation.
 
-## Settings (host)
+## Settings (a PC with the voices set up)
 
 `python -I tools\mantella_mirror.py setup-host` wrote these values into
 `Documents\My Games\Mantella\config.ini`. Re-run it any time to put them back.
@@ -111,10 +96,10 @@ Either relay can start first; it keeps trying.
 
 | Setting | Value | Why |
 |---|---|---|
-| LLM service | `http://127.0.0.1:11434/v1` (Ollama) | runs on the 4090, no API key, no cost |
+| LLM service | `http://127.0.0.1:11434/v1` (Ollama) | runs on this PC's graphics card, no API key, no cost |
 | Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with an 8K context: 5.4 GB VRAM. With Ollama's default 256K context it took 14.6 GB |
 | `llm_params` | `reasoning_effort: none` | with "thinking" on, it took 48 s and returned nothing. Off: first word in 0.1 s |
-| **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the friend never hears it |
+| **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the other player never hears it |
 | Lip sync | Lazy | no lip file for the first sentence of each reply (saves ~0.3 s). Set *Enabled* for lip sync on every line |
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
@@ -129,20 +114,20 @@ The mirror uses **TCP 10579**, next to Skyrim Together's 10578.
 - **ZeroTier:** nothing to forward. The first time `host` runs, Windows
   Firewall asks about Python. Allow it on the same network type you allowed
   the Skyrim Together server on.
-- **Port forward:** also forward **TCP 10579** to the host PC.
+- **Port forward:** **TCP 10579** goes to the PC that hosts. **Start hosting** opens it.
 
 The connection is authenticated with the Skyrim Together server password. It
 is never sent over the network: both sides prove they know it with HMAC.
-(`--save` keeps it in `.work\mantella_mirror.json` on the friend's PC.) The
-friend's side only accepts the four slot files, and only writes them inside
-Mantella's voice folder.
+(**Join friend** and `--save` keep it in `.work\mantella_mirror.json` on the PC
+that joins.) Each side only accepts the four slot files, and only writes them
+inside Mantella's voice folder.
 
 ## Troubleshooting
 
-- **Friend sees the subtitle but hears silence or the previous line:** the
-  friend's `join` window isn't connected (it retries on its own every few
-  seconds), or the firewall or port forward blocks 10579.
-- **Host: the NPC's lips move but there is no voice:** save, then load that
+- **The other player sees the subtitle but hears silence or the previous line:** the
+  relays aren't connected (see the **AI voices** line in the Skyrim Co-op window; they retry every
+  few seconds), or the firewall or port forward blocks 10579.
+- **The NPC's lips move but there is no voice:** save, then load that
   save. Mantella's own Q&A says new voice files sometimes don't register on
   the first launch.
 - **AI NPC voices are quiet next to the other game sound:** on 2026-12-10 in
@@ -154,22 +139,28 @@ Mantella's voice folder.
   `fNonHighlightSpeechAtten`, default 12; not tested in game yet). Since
   2026-12-10 the host relay makes every new line louder before the game plays
   it: -12 LUFS behind a limiter, about +5 LU. Piper's lines already peak at
-  full scale, so the limiter decides how far this can go. The friend gets the
+  full scale, so the limiter decides how far this can go. The other PC gets the
   same louder file. The relay window logs `louder ...` for each line.
   `host --voice-target 0` turns it off, and
   `python -I tools\mantella_mirror.py boost <in.wav> <out.wav>` shows what it
   does to one file. A relay that was already running keeps the old code:
-  **Play** in the host launcher restarts a relay older than
+  **Play** restarts a relay older than
   `mantella_mirror.py`. If voices are still hard to hear, turn Music and
   Effects down in Settings > Audio.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.
-- **No NPC reply at all:** look at the Mantella.exe window on the host, and
-  run `python -I tools\mantella_mirror.py check`. Ollama must be running.
-- **Mantella.exe doesn't start, and there is only a `Mantella.exe.mohidden`:** this PC
-  was receiving the other one's voices. `python -I tools\mantella_mirror.py show-backend`
-  brings it back (`host` does too).
+- **No NPC reply at all:** look at the Mantella.exe window on the PC of the
+  player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
+- **"Failed to connect to localhost port 4999" in the game:** Mantella.exe isn't running
+  on this PC. If the voices are set up here, close the game and click **Play** again: it
+  brings back a `Mantella.exe` that was set aside (by hand:
+  `python -I tools\mantella_mirror.py backend`). If they aren't set up here, only the
+  other player can start conversations.
+- **Answers are slow on one PC:** run `python -I tools\mantella_mirror.py check --reply`
+  there while the game runs. It must say `100% on the GPU`. Less means the graphics
+  memory is full: lower the texture settings, or let the other PC host. **Send logs**
+  includes how long each answer took.
 - **Crash when a conversation starts:** Mantella's page has crash reports
   with Fuz Ro D'oh, which Alternate Perspective needs. Try a conversation in
   the Solo profile first.

@@ -56,46 +56,48 @@ Open **Skyrim Co-op** on your desktop:
 |---|---|
 | **Play** | Starts Skyrim Together through Mod Organizer. Never start Skyrim from Steam. |
 | **Update** | Gets the host's latest changes, installs them and checks your PC again. |
-| **Host this session** | Runs the server on your PC, for when the host can't (see below). |
-| **AI voice relay** | Lets you hear the host's AI-voiced NPCs (Mantella). The first time, start it before you connect: it asks for the host's address and the server password. After that **Play** starts it for you. Leave its window open. |
-| **Open folder** / **Co-op guide** | The install folder, and how to play together (connecting, house rules). |
+| **Host this session** | Your PC runs the server, and you send the other player an invite (see below). |
+| **Join friend** | The other player's PC runs the server. Copy the invite they send you, click this, then **OK**. The game starts. |
+| **AI voices** | Starts the AI voice relay again if you closed its window. **Play** normally starts it. |
+| **Open folder** / **Co-op guide** | The install folder, and how to play together (house rules). |
+| **Send logs** | Something went wrong: puts the logs in a zip, passwords taken out, ready to paste in Discord. |
 
-The window shows whether your PC matches the host and whether the host has
-published something new. Ask the host for the server address and password.
+Both players have the same window, so either of you can host. Pick it once with
+**Host this session** or **Join friend**; after that **Play** does the same again.
+
+The window shows whether your PC is up to date, who hosts, and whether the AI
+voices are connected.
 
 While you play, the window waits as an icon by the clock: the Skyrim Together
-dragon with a dot. Green: all good. Orange: the AI voice relay isn't connected,
-or the host published an update while you play (update after the session).
+dragon with a dot. Green: all good. Orange: the AI voices aren't connected,
+or an update came out while you play (update after the session). Red: the server
+on your PC stopped.
 Hover over it for details, click it to open the window, right-click it for a
 menu (**Exit launcher** quits). When Skyrim closes, the window comes back. If
 the icon hides behind the **^** arrow, drag it onto the taskbar once.
 
 ### Hosting from your PC
-When the host can't host (they are on a phone hotspot, for example), you can,
-and your PC can run everything, the AI-voiced NPCs included. That needs a
+Your PC can run everything, the AI-voiced NPCs included. The AI voices need a
 graphics card with 16 GB of memory and a one-time setup. Click **Update** first,
 then open Claude Code in this folder and paste:
 
 > Set up this PC to host our Skyrim co-op, including the AI voices. Follow
 > "Hosting from this PC" in CLAUDE.md, and tell me when I need to do something.
 
-Without that setup you can still host; the voices then keep coming from the
-host's PC. To play:
+With that setup you can talk to the NPCs yourself, with your microphone, whoever
+hosts. Without it you can still host, and you hear the NPCs the other player talks
+to. To host:
 1. Click **Host this session**, then **Start hosting**. If the Windows firewall
    asks (up to twice), click **Allow**.
-2. Click **Copy invite** and paste it to the host in Discord. Send it to nobody
-   else: it holds your address and the server password.
-3. Click **Play** and load your save. The first time, join your own server by
-   hand: **F2 > Connect**, address `127.0.0.1:10578`, and the password from the
-   invite. After that the game joins it by itself.
-4. When your PC runs the voices, you are the one who talks to the NPCs, with
-   your microphone. Go into an area first when you want to talk to someone
-   there, or the other player won't hear them.
-5. When you are both done, click **Stop hosting**.
+2. Click **Copy invite** and paste it to the other player in Discord. Send it to
+   nobody else: it holds your address and the server password.
+3. Click **Play** and load your save. The game joins your own server by itself,
+   about 15 seconds after the save has loaded.
+4. When you are both done, click **Stop hosting**.
 
 The window says what to do if your router doesn't let players in. The co-op
-guide has the rest, under **When player 2 hosts**. To play on the host's server
-again, join it by hand once with their address.
+guide has the rest, under **Who should host**. To play on the other player's
+server again, click **Join friend**.
 
 You may lower graphics: the screen resolution, the quality settings, and the
 Community Shaders menu in game (End key). Updates keep your graphics settings.

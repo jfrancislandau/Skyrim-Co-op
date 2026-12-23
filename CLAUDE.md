@@ -170,31 +170,28 @@ Tell the person:
   Play in Steam. **Update** in the same window installs the host's future
   updates.
 - Read `COOP_GUIDE.md` (how to connect, house rules, what doesn't sync).
-- They need the server address and password from the host. Networking is
-  ZeroTier or a port forward, and the host decides which. They join by hand
-  (F2 > Connect) once; after that the game rejoins that server by itself
-  after each save load and after a dropped connection, and the host's game
-  puts them in the party ("Auto-join and auto-party" in `COOP_GUIDE.md`).
-  Clicking Disconnect pauses it until they connect by hand again.
-- When the host can't host, this PC can: **Host this session** in the
-  launcher. It can run the AI voices too, after a setup you do once ("Hosting
-  from this PC" below).
-- AI NPC voices (Mantella, see `MANTELLA.md`): the first time, before
-  connecting, they click **AI voice relay** in the launcher. It asks for the
-  host's address, and the relay window asks for the server password. They type
-  it themselves; you don't handle it. After that **Play** starts it. They leave
-  that window open while playing. It (and Play, every time, because an update
-  can bring the file back) renames this PC's `Mantella.exe` to
-  `Mantella.exe.mohidden` on purpose: one PC runs Mantella, and normally that
-  is the host's. When this PC hosts with the voices set up, Play brings it back
-  by itself. That rename and the voice files it
+- Either PC can host, picked in that window. When the other player hosts, they
+  send an invite (address and server password), and the person copies it and clicks
+  **Join friend**. After that **Play** does the same again. The game joins the
+  server by itself after each save load and after a dropped connection, and the
+  usual host's game puts them in the party ("Auto-join and auto-party" in
+  `COOP_GUIDE.md`). Clicking Disconnect in the game pauses it until they connect by
+  hand or use **Join friend** again. Don't handle the invite yourself.
+- To host here: **Host this session** ("Hosting from this PC" below).
+- AI NPC voices (Mantella, see `MANTELLA.md`): **Play** starts the voice relay; they
+  leave its window open while playing. After a setup you do once ("Hosting from this
+  PC" below) this PC runs its own Mantella, so this person can talk to NPCs too,
+  whoever hosts. Without it, they only hear the other player's conversations.
+  Play (every time, because an update can bring the file back) then renames this PC's
+  `Mantella.exe` to `Mantella.exe.mohidden` on purpose, and brings it back once the
+  voices are set up. That rename and the voice files the relay
   writes are the only expected changes under `MO2\mods`, and both are outside
   the fingerprint.
 
 ## Hosting from this PC
-For when the usual host can't host. This PC then runs everything: the Skyrim
-Together server, the AI voices (Mantella and its language model) and the voice
-relay. The usual host only joins.
+This PC can run everything: the Skyrim Together server, its own AI voices (Mantella
+and its language model) and the voice relay. The other player only joins. The AI
+voices set up here also work when the other player hosts.
 
 If the person asks you to set this up, do **Setup** once, in order, then
 **Start a session**. Tell them first what it does: it installs Ollama, downloads
@@ -215,8 +212,8 @@ Get-PSDrive C | Select-Object @{ n = 'FreeGB'; e = { [int]($_.Free / 1GB) } }
 The model takes about 6 GB of graphics memory and the game about 7 GB, so this
 needs a card with **16 GB** (`memory.total` about 16000 MiB). An RTX 5070 Ti has
 16 GB; a plain RTX 5070 has 12 GB. With 12 GB, stop and tell the person: it
-would stutter. They can still host the server and leave the voices on the usual
-host's PC: skip to **Start a session**. Have about 15 GB free on the drive.
+would stutter. They can still host the server and hear the NPCs the other player
+talks to: skip to **Start a session**. Have about 15 GB free on the drive.
 
 **3. Install Ollama** (runs the language model). It installs for this user, with
 no admin prompt:
@@ -267,7 +264,7 @@ The person clicks **Host this session** in the launcher, then **Start hosting**.
 Or, without the window:
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\friend-host.ps1 -Start    # exit 0: hosting, and the address works from outside
-powershell -ExecutionPolicy Bypass -File tools\friend-host.ps1 -Status   # expect "voices:  run on this PC"
+powershell -ExecutionPolicy Bypass -File tools\friend-host.ps1 -Status   # expect "voices:  relay running; this PC runs its own Mantella"
 powershell -ExecutionPolicy Bypass -File tools\friend-host.ps1 -Stop
 ```
 Then, in this order:
@@ -275,12 +272,9 @@ Then, in this order:
    for Bethesda games") and for Python (the voice relay). The person clicks
    **Allow** both times, for the network type they use. You can't click it for
    them. If they missed it: Windows Security > Firewall > Allow an app.
-2. The person clicks **Copy invite** and sends it to the usual host. It ends in
-   `Voices: host`, which tells the other launcher that the voices come from here.
-3. **Play comes after Start hosting**: Mantella.exe starts with the game, and
-   Play brings it back only when this PC is hosting.
-4. The first time only: F2 > Connect to `127.0.0.1:10578` with the password from
-   the invite.
+2. The person clicks **Copy invite** and sends it to the other player.
+3. They click **Play** and load a save. Mantella.exe starts with the game, and the
+   game joins this PC's own server by itself.
 
 What `-Start` does: it builds `Server\` from this PC's mods
 (`tools\server_sync.py`; the first time it makes a server password), starts the
@@ -291,9 +285,11 @@ directly), starts Ollama if it isn't running, and starts the voice relay
 those ports again.
 
 ### In the game
-- **The player on this PC talks to the NPCs**, because Mantella hears this PC's
-  microphone and works with this PC's game. They cast the Mantella spell on an
+- **The player on this PC can talk to the NPCs.** Mantella hears this PC's
+  microphone and works with this PC's game; the other player's PC runs its own. They cast the Mantella spell on an
   NPC or pick *"I want to speak with you"*. Both players hear the answer.
+- Take turns: while an NPC answers one player, that PC leaves out the lines from the
+  other player's conversation.
 - The microphone is always on during a conversation. That is the players'
   choice: don't suggest push-to-talk.
 - The other player hears an NPC only if this PC's game controls that NPC. So
@@ -311,12 +307,14 @@ those ports again.
 | `Your router has no public address of its own` | Port forwarding can't work on that connection. Use ZeroTier (`COOP_GUIDE.md`, Networking). |
 | The other player can't connect, but the ports are open | The firewall prompt was missed (step 1 above). |
 | The other player connects but hears no NPCs | Python isn't allowed in the firewall, or TCP 10579 isn't forwarded. The relay window says when they connect. |
-| `-Status` says the voices come from the other PC | `setup-host` didn't finish: run steps 5 and 6 again, then stop and start hosting. |
-| NPCs don't answer | The Mantella.exe window (it opens with the game) shows the error. Run step 6. If the game started before hosting did, close it and click Play again. |
-| The game stutters | Run `nvidia-smi` while playing. If the memory is full, lower the texture settings, or give the voices back to the usual host. |
+| `-Status` says only the other PC runs Mantella | `setup-host` didn't finish: run steps 5 and 6 again, then stop and start hosting. |
+| "Failed to connect to localhost port 4999" in the game | Mantella.exe isn't running here. If the voices are set up, close the game and click Play again. |
+| Answers take many seconds | Run step 6 while the game runs. Less than `100% on the GPU` means the graphics memory is full (next line). |
+| NPCs don't answer | The Mantella.exe window (it opens with the game) shows the error. Run step 6. If it isn't open, close the game and click Play again. |
+| The game stutters | Run `nvidia-smi` while playing. If the memory is full, lower the texture settings, or let the other PC host. |
 
-- **Give the voices back to the usual host's PC:** delete
-  `.work\mantella_voices.json`, then stop and start hosting. `setup-host` makes
+- **Stop running Mantella on this PC:** delete `.work\mantella_voices.json`, then
+  click Play. `setup-host` makes
   this PC ready again.
 - The password is in the invite and in `Server\config\STServer.ini`. Don't
   print or post it.
@@ -382,7 +380,7 @@ co-op risk and source; the host downloads, installs and tests it.
 | Path | What |
 |---|---|
 | `Update.cmd`, `tools/update.ps1` | The installer and updater (above). |
-| `Launcher.cmd`, `tools/launcher.ps1` | The Skyrim Co-op window: Play, Update (opens the setup window), Host this session, AI voice relay. While Skyrim runs it is a tray icon (dot: green fine, orange relay not connected, host update waiting, or the server hosted here stopped) and it comes back when the game closes. Before Play it hides `Mantella.exe` (`mantella_mirror.py hide-backend`), or brings it back when this PC hosts with the voices set up, and starts the voice relay if it is set up. Before Play and after the game it runs `skymod.py close-helpers` / `tidy-overwrite --close-helpers` (output in `.work\after-game.log`). One launcher at a time; after an update that changed it, it reopens itself. |
+| `Launcher.cmd`, `tools/launcher.ps1` | The Skyrim Co-op window, the same one on both PCs: Play, Update (opens the setup window), Host this session, Join friend, AI voices, Send logs. Who hosts is kept in `.work\session.json`, the other player's address and password in `.work\mantella_mirror.json`. While Skyrim runs it is a tray icon (dot: green fine, orange relay not connected or an update waiting, red the server hosted here stopped) and it comes back when the game closes. Before Play it puts `Mantella.exe` in place or hides it (`mantella_mirror.py backend`), starts the voice relay (`host` or `join`), and writes the server for the game to join (`SkyrimTogetherReborn\UI\coop-session.js`, in Local Settings or `MO2\overwrite`; it holds the password). Before Play and after the game it runs `skymod.py close-helpers` / `tidy-overwrite --close-helpers` (output in `.work\after-game.log`). One launcher at a time; after an update that changed it, it reopens itself. |
 | `tools/friend-host.ps1`, `tools/server_sync.py`, `tools/upnp.ps1` | **Host this session**: runs the server on this PC ("Hosting from this PC"). |
 | `tools/friend.py` | The stages the updater runs. `status` shows them. |
 | `tools/skymod.py`, `tools/skylib/` | The host's installer and checker (`friend.py` calls it). |
@@ -392,6 +390,6 @@ co-op risk and source; the host downloads, installs and tests it.
 | `kit/` | Host data: MO2 config template, profile, generated outputs, the host's edits to mod files (`overrides`), one-time changes (`migrations`), the Stock Game file list, and the host's public signing key and GitHub source (`update-pubkey.xml`, `update-source.json`). |
 | `host-fingerprint.json` | What `verify` must match. |
 | `.work/update-logs/` | A log of every updater run. |
-| `tools/friend-send-logs.ps1` | The launcher's **Send logs to host**: a zip on the Desktop with the updater, SKSE crash, Skyrim Together and Mod Organizer logs and a system summary, passwords removed. For a problem you can't fix, run it (`powershell -ExecutionPolicy Bypass -File tools\friend-send-logs.ps1`) and have the person send the zip to the host. |
+| `tools/friend-send-logs.ps1` | The launcher's **Send logs**: a zip on the Desktop with the updater, SKSE crash, Skyrim Together and Mod Organizer logs, how long the AI answers took and a system summary, passwords removed. For a problem you can't fix, run it (`powershell -ExecutionPolicy Bypass -File tools\friend-send-logs.ps1`) and have the person send the zip to the host. |
 | `COOP_GUIDE.md` | How to play together. |
 | `DOWNLOADS.md` | The download list, readable by people. |

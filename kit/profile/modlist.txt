@@ -4,8 +4,10 @@
 +TexGen Output
 +xLODGen Output
 +SkyUI System Menu Order
++Spell Hotkeys
 +STR Behavior Configs
 +Loot Patches
++Co-op Friend Compass
 +Co-op Conflict Resolution
 +BodySlide Output
 +Pandora Output

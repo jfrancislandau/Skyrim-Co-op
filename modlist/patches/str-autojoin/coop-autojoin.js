@@ -5,7 +5,8 @@
  * SkyrimTogetherReborn/UI/ and adds one <script> tag to index.html (install.json "patches"), on both PCs.
  *
  * What it does:
- *  - Joins the last server you joined by hand, a few seconds after a save loads.
+ *  - Joins the server picked in the Skyrim Co-op window (Host this session, Join friend), or else the last
+ *    one you joined by hand, a few seconds after a save loads.
  *  - Reconnects by itself whenever the connection drops (server restart, network blip), trying again
  *    every 30 s until it works. STR's own "reconnect 5 times" never runs in 1.8.4: the game sends the
  *    disconnect event without the flag the menu checks.
@@ -17,10 +18,15 @@
  *    the server hands leadership to someone else, that player's game gives it back when the leader
  *    returns. Party invites are accepted.
  * What pauses it:
- *  - Disconnect in the menu: auto-join stays off, across restarts too, until you next connect by hand.
+ *  - Disconnect in the menu: auto-join stays off, across restarts too, until you next connect by hand or
+ *    pick a server in the Skyrim Co-op window.
  *    (The house rules say to disconnect before loading a save, changing appearance or starting a new game.)
  *  - Leave party in the menu: no auto-party until you start or accept one by hand.
  *  - A refused password, a mod mismatch or a version mismatch: no more tries until you connect by hand.
+ *
+ * The pick: the launcher writes UI/coop-session.js (into the "Local Settings (per player)" mod, or overwrite)
+ * before the game starts: window.COOP_SESSION = {id, host, port, password}. Each id counts once, so a server you join by hand
+ * after that is remembered instead, until the next pick.
  *
  * How: the game's bridge object (window.skyrimtogether) keeps one listener per event name, and STR's menu
  * takes them all. This script loads before the menu and puts a fan-out in front of on/off, so both get
@@ -42,6 +48,7 @@
   var TARGET_KEY = TEST ? "coop-autojoin.test-target" : "coop-autojoin.target";
   var PAUSED_KEY = TEST ? "coop-autojoin.test-paused" : "coop-autojoin.paused";
   var LEADS_KEY = TEST ? "coop-autojoin.test-leads" : "coop-autojoin.leads";   // "1": this PC's player leads the party
+  var SESSION_KEY = "coop-autojoin.session";      // id of the last pick taken over from the launcher
   var FIRST_JOIN_DELAY = 15000;                   // after a save loads: let the world settle first
   var RETRY_DELAYS = [3000, 10000, 20000, 30000]; // then every 30 s
   var PARTY_DELAY = 6000;                         // lets the server's own auto-join arrive first
@@ -193,6 +200,30 @@
 
   function saveTarget(t) {
     store(TARGET_KEY, JSON.stringify({ host: t.host, port: t.port, password: t.password || "" }));
+  }
+
+  function takePick() {   // the server picked in the launcher, once per pick
+    var p = TEST ? null : window.COOP_SESSION;
+    if (!p || !p.id || typeof p.host !== "string" || !p.host || stored(SESSION_KEY) === String(p.id)) {
+      return;
+    }
+    store(SESSION_KEY, String(p.id));
+    saveTarget({ host: p.host, port: p.port || 10578, password: p.password });
+    s.paused = false;
+    store(PAUSED_KEY, null);
+    log("using the server picked in the launcher");
+  }
+
+  function loadPick() {
+    takePick();
+    if (typeof document === "undefined" || !document.head) {
+      return;
+    }
+    var tag = document.createElement("script");
+    tag.src = "coop-session.js";
+    tag.onload = takePick;
+    tag.onerror = function () { log("nothing picked in the launcher"); };
+    document.head.appendChild(tag);
   }
 
   function where(t) {
@@ -514,5 +545,6 @@
   }, true);
 
   settleLeader(readTarget());   // before this session joins anywhere else
+  loadPick();
   log("loaded");
 })();

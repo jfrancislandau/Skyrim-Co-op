@@ -4,7 +4,9 @@
 #   pwsh -File tools\upnp.ps1 -Check   # only report
 #   pwsh -File tools\upnp.ps1 -Close   # remove the forwards this script made for this PC (Stop hosting on the friend's PC)
 # Windows' own UPnP object (NATUPnP) finds no router on some PCs although the router answers; then the router is asked
-# directly. Either way a success prints "external address: <ip>", which friend-host.ps1 reads.
+# directly. A PC with a second internet connection (a phone's hotspot or USB sharing) asks the router on each one, and
+# prints "second connection: <name>" when Windows may answer the other player through that one instead.
+# A success prints "external address: <ip>", which friend-host.ps1 reads.
 # The forwards: UDP+TCP 10578 (Skyrim Together server) and TCP 10579 (Mantella voice relay). A router reboot or a
 # new DHCP address for this PC drops or strands them; tools\start-server.ps1 runs this every session.
 param([switch]$Check, [switch]$Close)
@@ -16,15 +18,27 @@ $want = @(
     @{ Port = 10579; Proto = "TCP"; Desc = "Mantella voice relay (TCP)" }
 )
 
-$route = Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue |
-    Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
-if (-not $route) { Write-Warning "no default route: is this PC online?"; exit 1 }
-$ip = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex | Select-Object -First 1).IPAddress
+function Get-Cost($Route) { return $Route.RouteMetric + $Route.InterfaceMetric }   # Windows prefers the lowest
+$routes = @(Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | Sort-Object { Get-Cost $_ })
+if ($routes.Count -eq 0) { Write-Warning "no default route: is this PC online?"; exit 1 }
+function Get-LanAddress($Route) { return (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $Route.InterfaceIndex | Select-Object -First 1).IPAddress }
+$route = $routes[0]
+$ip = Get-LanAddress $route
 
 # ---- the router, asked directly (SSDP to find it, then SOAP)
-function Find-Router([string]$Lan, [string]$Gateway) {
-    foreach ($try in 1..3) {
-        $url = ''
+# The internet part of the device described at $Url, or nothing. A router can answer as several devices (Wi-Fi setup too).
+function Get-WanService([string]$Url, [string]$Gateway) {
+    try { $x = [string](Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 5).Content } catch { return $null }
+    $m = [regex]::Match($x, '(?s)<serviceType>(urn:schemas-upnp-org:service:WAN(?:IP|PPP)Connection:\d)</serviceType>.*?<controlURL>([^<]+)</controlURL>')
+    if (-not $m.Success) { return $null }
+    $c = New-Object uri ([uri]$Url), $m.Groups[2].Value
+    if ($c.Host -ne $Gateway) { return $null }
+    return @{ url = $c; type = $m.Groups[1].Value }
+}
+function Find-Router([string]$Lan, [string]$Gateway, [int]$Tries = 3) {
+    foreach ($try in 1..$Tries) {
+        $seen = @()
+        $until = (Get-Date).AddSeconds(4)
         $u = New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($Lan), 0))
         try {
             $u.Client.ReceiveTimeout = 2500
@@ -32,19 +46,17 @@ function Find-Router([string]$Lan, [string]$Gateway) {
                 $b = [Text.Encoding]::ASCII.GetBytes("M-SEARCH * HTTP/1.1`r`nHOST: 239.255.255.250:1900`r`nMAN: `"ssdp:discover`"`r`nMX: 2`r`nST: $st`r`n`r`n")
                 [void]$u.Send($b, $b.Length, '239.255.255.250', 1900)
             }
-            while (-not $url) {   # only the default gateway counts; the timeout ends it
+            while ((Get-Date) -lt $until) {   # only the default gateway counts; a quiet network ends it sooner
                 $ep = New-Object Net.IPEndPoint ([Net.IPAddress]::Any, 0)
                 $r = [Text.Encoding]::ASCII.GetString($u.Receive([ref]$ep))
-                if ("$($ep.Address)" -eq $Gateway -and $r -match '(?im)^LOCATION:\s*(\S+)' -and ([uri]$Matches[1]).Host -eq $Gateway) { $url = $Matches[1] }
+                if ("$($ep.Address)" -ne $Gateway -or $r -notmatch '(?im)^LOCATION:\s*(\S+)') { continue }
+                $url = $Matches[1]
+                if ($seen -contains $url -or ([uri]$url).Host -ne $Gateway) { continue }
+                $seen += $url
+                $found = Get-WanService $url $Gateway
+                if ($found) { return $found }
             }
         } catch { } finally { $u.Close() }
-        if (-not $url) { continue }
-        try { $x = [string](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5).Content } catch { continue }
-        $m = [regex]::Match($x, '(?s)<serviceType>(urn:schemas-upnp-org:service:WAN(?:IP|PPP)Connection:\d)</serviceType>.*?<controlURL>([^<]+)</controlURL>')
-        if ($m.Success) {
-            $c = New-Object uri ([uri]$url), $m.Groups[2].Value
-            if ($c.Host -eq $Gateway) { return @{ url = $c; type = $m.Groups[1].Value } }
-        }
     }
     return $null
 }
@@ -68,9 +80,17 @@ function Get-Tag([string]$Xml, [string]$Name) { return [regex]::Match($Xml, "<$N
 function Get-Which($W) { return "<NewRemoteHost></NewRemoteHost><NewExternalPort>$($W.Port)</NewExternalPort><NewProtocol>$($W.Proto)</NewProtocol>" }
 
 $maps = $null
-try { $maps = (New-Object -ComObject HNetCfg.NATUPnP).StaticPortMappingCollection } catch { }
 $router = $null
-if ($null -eq $maps) { $router = Find-Router $ip ([string]$route.NextHop) }
+if ($routes.Count -gt 1) {   # Windows' own object doesn't say which connection it means, so ask on each one
+    :search foreach ($try in 1..3) {
+        foreach ($r in $routes) {
+            $router = Find-Router (Get-LanAddress $r) ([string]$r.NextHop) 1
+            if ($router) { $route = $r; $ip = Get-LanAddress $r; break search }
+        }
+    }
+}
+if ($null -eq $router) { try { $maps = (New-Object -ComObject HNetCfg.NATUPnP).StaticPortMappingCollection } catch { } }
+if ($null -eq $maps -and $null -eq $router) { $router = Find-Router $ip ([string]$route.NextHop) }
 if ($null -eq $maps -and $null -eq $router) {
     Write-Warning "the router did not answer UPnP (turned off, or Windows network discovery is off). The other player may not reach the server; see COOP_GUIDE.md, Networking."
     exit 1
@@ -125,5 +145,7 @@ foreach ($w in $want) {
         Write-Warning ("could not add port forward {0} {1}: {2}" -f $w.Proto, $w.Port, $_.Exception.Message); $bad++
     }
 }
+$rival = @($routes | Where-Object { $_.InterfaceIndex -ne $route.InterfaceIndex -and (Get-Cost $_) -le (Get-Cost $route) } | ForEach-Object { $_.InterfaceAlias })
+if ($rival.Count) { Write-Host "  second connection: $($rival -join ', ')" }
 if ($bad -eq 0) { try { Write-Host "  external address: $(Get-ExternalAddress)" } catch { } }
 exit [int]($bad -gt 0)

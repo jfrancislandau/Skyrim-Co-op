@@ -1,33 +1,29 @@
 #!/usr/bin/env python3
 """Shared Mantella dialogue for Skyrim Together co-op.
 
-Mantella (AI NPC conversations) runs on one PC only, the "voices PC": Mantella.exe plus a
-local Ollama model on its GPU. That is the usual host's PC, or the friend's while the friend
-hosts and has set it up (setup-host). "host" makes this PC the voices PC, "join" the other one. When an NPC speaks, Skyrim Together sends
-the partner only the *path* of the voice file (DialogueRequest), and the
-partner's game plays that path from its own disk. Mantella reuses two voice-file
-slots for every line, so this tool copies each new line from the host to the
-friend the moment Mantella writes it. The friend's game then plays the same
-audio (and lip sync) the host hears, and STR syncs the subtitle text itself.
+Mantella (AI NPC conversations) needs Mantella.exe plus a local Ollama model on the graphics card. Each PC that has
+been set up for that (setup-host) runs its own, so either player can talk to NPCs. When an NPC speaks, Skyrim Together
+sends the partner only the *path* of the voice file (DialogueRequest), and the partner's game plays that path from its
+own disk. Mantella reuses two voice-file slots for every line, so this relay copies each new line to the other PC the
+moment Mantella writes it. The other game then plays the same audio (and lip sync), and STR syncs the subtitle itself.
 
-  python -I tools/mantella_mirror.py setup-host [--pull]  # voices PC, once: Mantella config.ini + Ollama model
-  python -I tools/mantella_mirror.py check [--reply]   # voices PC: is everything ready? (--reply: also time an answer)
-  python -I tools/mantella_mirror.py host              # host, every session: serve voice lines (TCP 10579)
-  python -I tools/mantella_mirror.py join HOST [--save]  # friend, every session: receive them
-  python -I tools/mantella_mirror.py hide-backend      # friend: keep this PC's own Mantella.exe from starting (Play runs it)
-  python -I tools/mantella_mirror.py show-backend      # bring this PC's Mantella.exe back (host does it by itself)
+  python -I tools/mantella_mirror.py setup-host [--pull]  # once per PC that runs voices: Mantella config.ini + Ollama model
+  python -I tools/mantella_mirror.py check [--reply]   # is everything ready? (--reply: also time an answer)
+  python -I tools/mantella_mirror.py host              # on the PC that runs the game server: wait for the other one (TCP 10579)
+  python -I tools/mantella_mirror.py join HOST [--save]  # on the other PC: connect to it
+  python -I tools/mantella_mirror.py backend           # before the game: Mantella.exe ready where it is set up, hidden elsewhere
   python -I tools/mantella_mirror.py boost IN.wav [OUT.wav]  # measure (and raise) one line's loudness
 
-When the friend runs the Skyrim Together server and the voices, the roles swap: "host" there, "join" on the usual host's
-PC. When the friend runs only the server, Mantella stays on the usual host's PC, and the direction the relay connects in
-turns around, because then the friend's PC is the one that can be reached from outside:
-  python -I tools/mantella_mirror.py host --to FRIEND [--save]  # Mantella PC: connect out and send voice lines
-  python -I tools/mantella_mirror.py join --listen     # friend, on the PC running the server: wait for them
+host and join differ only in who connects to whom, because the PC with the game server is the one that can be reached
+from outside. Lines travel both ways. A PC without the voices setup only receives. Both games use the same two slots, so
+while this PC's own NPC is talking, lines from the other PC are left out (OWN_LINE_HOLD).
+
+A PC that hasn't updated yet still works with an updated one, but only the lines of the PC running "host" are shared.
 
 The shared secret is the Skyrim Together server password (sPassword in
 Server/config/STServer.ini) of whoever runs the server. That PC reads it from there; the other one passes
 --password, or is asked once and can keep it with --save (stored in .work/).
-Standard library only, except the host's voice loudness step (numpy; see VOICE_TARGET_LUFS).
+Standard library only, except the voice loudness step (numpy; see VOICE_TARGET_LUFS).
 """
 from __future__ import annotations
 
@@ -40,6 +36,7 @@ import os
 import queue
 import re
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -62,8 +59,7 @@ MANTELLA_EXE = MOD_DIR / "SKSE" / "Plugins" / "MantellaSoftware" / "Mantella.exe
 HIDDEN_SUFFIX = ".mohidden"  # MO2's own "hide file" convention
 STR_INI = PROJECT / "Server" / "config" / "STServer.ini"
 LOCAL_STATE = PROJECT / ".work" / "mantella_mirror.json"
-PUSH_STATE = PROJECT / ".work" / "mantella_push.json"  # host --to: the friend's server (tools/host-launcher.ps1 writes it too)
-KIT_INFO = PROJECT / "kit" / "kit-info.json"  # only in the friend's kit folder: tells the two PCs apart, whoever hosts
+KIT_INFO = PROJECT / "kit" / "kit-info.json"  # only in player 2's kit folder: tells the two PCs apart, whoever hosts
 
 # Mantella v0.14 src/games/skyrim.py: DIALOGUELINE1_FILENAME / DIALOGUELINE2_FILENAME.
 # The game alternates between the two topic infos, so a line never overwrites the one playing.
@@ -72,13 +68,14 @@ FILES = tuple(slot + ext for slot in SLOTS for ext in (".wav", ".lip"))
 
 PORT = 10579  # next to Skyrim Together's 10578
 MAGIC = b"MMIR1"
-MAGIC_PUSH = b"MMIR1P"  # the friend listens and the Mantella PC connects (the friend runs the game server)
-VOICES_STATE = PROJECT / ".work" / "mantella_voices.json"  # setup-host worked here: this PC can be the voices PC
+VOICES_STATE = PROJECT / ".work" / "mantella_voices.json"  # setup-host worked here: this PC runs its own Mantella
 MAX_FILE = 32 * 1024 * 1024
 POLL = 0.01
 SETTLE = 0.015
 PING_EVERY = 5.0
-CLIENT_TIMEOUT = 20.0
+IDLE_TIMEOUT = 20.0  # an updated PC pings every PING_EVERY seconds
+OWN_LINE_HOLD = 15.0  # seconds after a line of this PC's own Mantella in which the other PC's lines are left out
+CATCH_UP = 60.0  # a PC that connects gets the lines of the last minute, not old ones
 
 # Voice loudness (host only). Piper writes every line peak-normalized, at about -18 LUFS (vanilla voice files are
 # about -20), so the file is not what makes Mantella quiet: the game plays its lines with Say() as positional speech
@@ -135,6 +132,11 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
 
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S ") + msg, flush=True)
+
+
+def runs_voices() -> bool:
+    """Does this PC run its own Mantella? Player 2's does after setup-host; the PC without a kit folder always does."""
+    return VOICES_STATE.exists() or not KIT_INFO.exists()
 
 
 def voice_dirs() -> list[Path]:
@@ -211,45 +213,44 @@ def file_frame(name: str, data: bytes) -> bytes:
     return json.dumps(head).encode() + b"\n" + data
 
 
-PING_FRAME = json.dumps({"t": "ping"}).encode() + b"\n"
+def note_frame(kind: str, **more) -> bytes:
+    return json.dumps({"t": kind, **more}).encode() + b"\n"
+
+
+PING_FRAME = note_frame("ping")
 
 
 # ---------------------------------------------------------------- handshake
-# The side that accepts the connection challenges first, and the side that connects proves the password first, whichever
-# way the voice lines then travel. So a stranger who finds the open port gets nothing to guess the password from.
-# tags keep the two directions apart: a proof made for one is worthless in the other.
-TAGS = {MAGIC: ("c", "s"), MAGIC_PUSH: ("pc", "ps")}
-
+# The side that accepts the connection challenges first, and the side that connects proves the password first. So a
+# stranger who finds the open port gets nothing to guess the password from.
 
 class WrongPassword(ConnectionError):
     pass
 
 
-def accept_handshake(sock: socket.socket, secret: str, magic: bytes) -> None:
-    ask, answer = TAGS[magic]
+def accept_handshake(sock: socket.socket, secret: str) -> None:
     snonce = secrets.token_hex(16)
-    sock.sendall(magic + b" " + snonce.encode() + b"\n")
+    sock.sendall(MAGIC + b" " + snonce.encode() + b"\n")
     parts = read_line(sock).decode("ascii", "replace").split()
-    if len(parts) != 2 or not hmac.compare_digest(parts[1].encode(), mac(secret, ask, snonce, parts[0]).encode()):
+    if len(parts) != 2 or not hmac.compare_digest(parts[1].encode(), mac(secret, "c", snonce, parts[0]).encode()):
         sock.sendall(b"DENIED\n")
         raise WrongPassword("wrong password")
-    sock.sendall(b"OK " + mac(secret, answer, parts[0], snonce).encode() + b"\n")
+    sock.sendall(b"OK " + mac(secret, "s", parts[0], snonce).encode() + b"\n")
 
 
-def connect_handshake(sock: socket.socket, secret: str, magic: bytes) -> None:
-    ask, answer = TAGS[magic]
+def connect_handshake(sock: socket.socket, secret: str) -> None:
     hello = read_line(sock).split()
-    if len(hello) == 2 and hello[0] in TAGS and hello[0] != magic:
-        raise ConnectionError("that PC is set up for the other direction: one side hosts, the other joins")
-    if len(hello) != 2 or hello[0] != magic:
+    if len(hello) == 2 and hello[0] == b"MMIR1P":
+        raise ConnectionError("that PC runs an older version, which waits the other way round: update it")
+    if len(hello) != 2 or hello[0] != MAGIC:
         raise ConnectionError("that address is not a Mantella voice mirror")
     snonce = hello[1].decode()
     cnonce = secrets.token_hex(16)
-    sock.sendall(f"{cnonce} {mac(secret, ask, snonce, cnonce)}\n".encode())
+    sock.sendall(f"{cnonce} {mac(secret, "c", snonce, cnonce)}\n".encode())
     reply = read_line(sock).decode("ascii", "replace").split()
     if reply[:1] == ["DENIED"]:
         raise WrongPassword("the other PC refused the password")
-    if len(reply) != 2 or reply[0] != "OK" or not hmac.compare_digest(reply[1].encode(), mac(secret, answer, cnonce, snonce).encode()):
+    if len(reply) != 2 or reply[0] != "OK" or not hmac.compare_digest(reply[1].encode(), mac(secret, "s", cnonce, snonce).encode()):
         raise ConnectionError("host failed to prove the password")
 
 
@@ -258,7 +259,7 @@ def tune(sock: socket.socket) -> None:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
 
-# ---------------------------------------------------------------- host side
+# ---------------------------------------------------------------- this PC's own lines
 
 def wav_complete(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and int.from_bytes(data[4:8], "little") + 8 == len(data)
@@ -275,7 +276,9 @@ class Watcher(threading.Thread):
         self.seen: dict[Path, tuple[int, int]] = {}
         self.unsettled_since: dict[Path, float] = {}
         self.last_sha: dict[str, str] = {}
-        self.latest: dict[str, bytes] = {}
+        self.latest: dict[str, tuple[float, bytes]] = {}  # name -> (when, data): lines of this PC's own Mantella
+        self.received: dict[str, str] = {}  # name -> sha1 of the other PC's line now in that slot: not ours to send back
+        self.own_line_at = float("-inf")
         self.lock = threading.Lock()
         self._prime()
 
@@ -287,28 +290,20 @@ class Watcher(threading.Thread):
         return (st.st_mtime_ns, st.st_size)
 
     def _prime(self) -> None:
-        """Remember what is there now; the newest copy of each slot is the initial sync for new clients."""
-        newest: dict[str, tuple[int, Path]] = {}
+        """What is there now is old: only what Mantella writes from here on is a new line."""
         for d in self.dirs:
             for name in FILES:
-                p = d / name
-                sig = self._sig(p)
-                if sig is None:
-                    continue
-                self.seen[p] = sig
-                if name not in newest or sig[0] > newest[name][0]:
-                    newest[name] = (sig[0], p)
-        for name, (_, p) in newest.items():
-            try:
-                data = p.read_bytes()
-            except OSError:
-                continue
-            self.latest[name] = data
-            self.last_sha[name] = hashlib.sha1(data).hexdigest()
+                sig = self._sig(d / name)
+                if sig is not None:
+                    self.seen[d / name] = sig
 
     def snapshot(self) -> dict[str, bytes]:
+        now = time.monotonic()
         with self.lock:
-            return dict(self.latest)
+            return {name: data for name, (at, data) in self.latest.items() if now - at < CATCH_UP}
+
+    def own_npc_talks(self) -> bool:
+        return time.monotonic() - self.own_line_at < OWN_LINE_HOLD
 
     def _read_settled(self, p: Path, sig: tuple[int, int]) -> bytes | None:
         time.sleep(SETTLE)
@@ -338,6 +333,9 @@ class Watcher(threading.Thread):
                     if data is None:
                         continue  # still being written: look again next poll
                     self.seen[p] = sig
+                    if self.received.get(name) == hashlib.sha1(data).hexdigest():
+                        continue  # the other PC's line, which this relay wrote
+                    self.own_line_at = time.monotonic()
                     if self.transform:
                         new = self.transform(p, name, data)
                         if new is not None:
@@ -348,49 +346,65 @@ class Watcher(threading.Thread):
                         continue
                     with self.lock:
                         self.last_sha[name] = sha
-                        self.latest[name] = data
+                        self.latest[name] = (time.monotonic(), data)
                     self.on_change(name, data, sig[0])
             time.sleep(POLL)
 
 
-class Client:
-    def __init__(self, sock: socket.socket, addr):
+# ---------------------------------------------------------------- the relay (the same on both PCs)
+
+class Peer:
+    """The connection to the other PC."""
+
+    def __init__(self, sock: socket.socket, addr, ready: bool):
         self.sock = sock
         self.addr = f"{addr[0]}:{addr[1]}"
         self.q: queue.Queue[bytes | None] = queue.Queue()
         self.alive = True
+        self.ready = ready  # may we send lines? An older "host" never reads what the other side sends
+        self.pings = False  # does it ping, so that silence means it is gone?
 
-    def send_loop(self, on_dead) -> None:
+    def close(self) -> None:
+        self.alive = False
+        self.q.put(None)
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # wakes the thread that waits for data
+        except OSError:
+            pass
+        self.sock.close()
+
+    def send_loop(self) -> None:
         try:
             while self.alive:
                 try:
                     item = self.q.get(timeout=PING_EVERY)
                 except queue.Empty:
-                    item = PING_FRAME
+                    item = PING_FRAME if self.ready else None
+                    if item is None:
+                        continue
                 if item is None:
                     break
                 self.sock.sendall(item)
-        except OSError as e:
-            log(f"friend {self.addr} dropped ({e.__class__.__name__})")
+        except OSError:
+            pass
         finally:
-            self.alive = False
-            try:
-                self.sock.close()
-            except OSError:
-                pass
-            on_dead(self)
+            self.close()
 
 
-class Host:
-    def __init__(self, secret: str, port: int, dirs: list[Path], bind: str = "0.0.0.0",
-                 voice_target: float | None = None):
+class Relay:
+    """Sends the lines of this PC's own Mantella (when it runs one) and puts the other PC's lines in place."""
+
+    def __init__(self, secret: str, dirs: list[Path], own_voices: bool, voice_target: float | None = None):
         self.secret = secret
-        self.port = port
-        self.bind = bind
+        self.dirs = dirs
+        self.own_voices = own_voices
         self.voice_target = voice_target
-        self.clients: list[Client] = []
-        self.clients_lock = threading.Lock()
-        self.watcher = Watcher(dirs, self.broadcast, self.louder if voice_target is not None else None)
+        self.peers: list[Peer] = []
+        self.lock = threading.Lock()
+        self.watcher: Watcher | None = None
+        if own_voices:
+            self.watcher = Watcher(dirs, self.broadcast, self.louder if voice_target is not None else None)
+            self.watcher.start()
 
     def louder(self, p: Path, name: str, data: bytes) -> bytes | None:
         """Raise a new voice line's loudness in place before the game plays it (see VOICE_TARGET_LUFS)."""
@@ -406,54 +420,102 @@ class Host:
         if r is None:
             return None
         new, before, after = r
-        where = "" if replace_now(p, new) else " (the game already had it open: only the friend's copy is louder)"
+        where = "" if replace_now(p, new) else " (the game already had it open: only the other PC's copy is louder)"
         log(f"louder {name}: {before:.1f} -> {after:.1f} LUFS in {(time.perf_counter() - t0) * 1000:.0f} ms{where}")
         return new
 
     def broadcast(self, name: str, data: bytes, mtime_ns: int) -> None:
         lag_ms = (time.time_ns() - mtime_ns) / 1e6
         frame = file_frame(name, data)
-        with self.clients_lock:
-            targets = [c for c in self.clients if c.alive]
+        with self.lock:
+            targets = [c for c in self.peers if c.alive and c.ready]
         for c in targets:
             c.q.put(frame)
-        log(f"new {name} ({len(data) // 1024} KB, {lag_ms:.0f} ms after Mantella wrote it) -> {len(targets)} friend(s)")
+        log(f"sent {name} ({len(data) // 1024} KB, {lag_ms:.0f} ms after Mantella wrote it) to {len(targets)} PC(s)")
 
-    def _drop(self, c: Client) -> None:
-        with self.clients_lock:
-            if c in self.clients:
-                self.clients.remove(c)
+    def _greet(self, c: Peer) -> None:
+        c.q.put(note_frame("hello", v=2, voices=self.own_voices))
+        for name, data in (self.watcher.snapshot() if self.watcher else {}).items():
+            c.q.put(file_frame(name, data))
 
-    def _handshake(self, sock: socket.socket, addr) -> None:
+    def talk(self, c: Peer, greet: bool) -> None:
+        """One connection, until it drops (always ends with an exception)."""
+        with self.lock:
+            self.peers.append(c)
+        if greet:
+            self._greet(c)
+        threading.Thread(target=c.send_loop, daemon=True).start()
+        try:
+            while True:
+                if not select.select([c.sock], [], [], IDLE_TIMEOUT)[0]:
+                    if c.pings or not c.alive:
+                        raise ConnectionError("nothing heard from it")
+                    continue
+                head = json.loads(read_line(c.sock, 65536))
+                kind = head.get("t")
+                if kind == "hello":
+                    c.pings = True
+                    if not c.ready:
+                        c.ready = True
+                        self._greet(c)
+                    if not head.get("voices"):
+                        log("the other PC isn't set up to run Mantella: only this PC's player can start AI conversations")
+                elif kind == "file":
+                    self._take(c, head)
+        finally:
+            c.close()
+            with self.lock:
+                self.peers.remove(c)
+
+    def _take(self, c: Peer, head: dict) -> None:
+        name, size = head.get("name"), int(head.get("size", -1))
+        if name not in FILES or not (0 <= size <= MAX_FILE):
+            raise ConnectionError(f"unexpected file: {name!r} ({size} bytes)")
+        data = read_exact(c.sock, size)
+        sha = hashlib.sha1(data).hexdigest()
+        if sha != head.get("sha1"):
+            raise ConnectionError(f"{name}: checksum mismatch")
+        if self.watcher:
+            if self.watcher.own_npc_talks():
+                log(f"left out {name} from the other PC: your own NPC is talking")
+                return
+            self.watcher.received[name] = sha  # before it is written, so it is never taken for a line of our own
+            self.watcher.last_sha.pop(name, None)
+        for d in self.dirs:
+            target = d / name
+            if d == self.dirs[0] or target.exists():  # other folders only shadow the mod when they already hold a copy
+                write_atomic(target, data)
+        log(f"got {name} ({size // 1024} KB)")
+
+    # -- the PC that runs the game server
+    def _accept(self, sock: socket.socket, addr) -> None:
         try:
             sock.settimeout(10)
             tune(sock)
-            accept_handshake(sock, self.secret, MAGIC)
+            accept_handshake(sock, self.secret)
             sock.settimeout(30)
-        except (OSError, ConnectionError, UnicodeError) as e:
-            log(f"refused {addr[0]}: wrong password" if isinstance(e, WrongPassword) else f"handshake with {addr[0]} failed: {e}")
+            log(f"connected: NPC lines are shared with {addr[0]}")
+            self.talk(Peer(sock, addr, ready=True), greet=True)
+        except (OSError, ConnectionError, ValueError) as e:
+            log(f"refused {addr[0]}: wrong password" if isinstance(e, WrongPassword) else f"{addr[0]} disconnected ({e}); waiting")
+            sock.close()
+
+    def serve(self, bind: str, port: int) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if hasattr(socket, "SO_EXCLUSIVEADDRUSE") else socket.SO_REUSEADDR, 1)
+        srv.bind((bind, port))
+        srv.listen(4)
+        srv.settimeout(1.0)  # so Ctrl+C works while nobody connects
+        while True:
             try:
-                sock.close()
-            except OSError:
-                pass
-            return
-        c = self._add(sock, addr)
-        threading.Thread(target=c.send_loop, args=(self._drop,), daemon=True).start()
+                sock, addr = srv.accept()
+            except TimeoutError:
+                continue
+            threading.Thread(target=self._accept, args=(sock, addr), daemon=True).start()
 
-    def _add(self, sock: socket.socket, addr) -> Client:
-        c = Client(sock, addr)
-        snap = self.watcher.snapshot()
-        for name in FILES:
-            if name in snap:
-                c.q.put(file_frame(name, snap[name]))
-        with self.clients_lock:
-            self.clients.append(c)
-        log(f"friend connected: {c.addr} (sent {len(snap)} current files)")
-        return c
-
-    def push(self, to: str, port: int) -> int:
-        """The friend runs the server: connect out to their waiting relay, and again whenever it drops."""
-        self.watcher.start()
+    # -- the other PC
+    def connect(self, to: str, port: int) -> int:
+        """Connect, and again whenever it drops. Returns only when the password is wrong."""
         backoff = 1.0
         while True:
             try:
@@ -461,34 +523,26 @@ class Host:
                 try:
                     tune(sock)
                     sock.settimeout(10)
-                    connect_handshake(sock, self.secret, MAGIC_PUSH)
+                    connect_handshake(sock, self.secret)
                     sock.settimeout(30)
                 except BaseException:
                     sock.close()
                     raise
+                log("connected: NPC lines are shared with the other PC")
                 backoff = 1.0
-                self._add(sock, (to, port)).send_loop(self._drop)  # returns when the connection drops
-                log("lost the friend's relay; connecting again")
+                c = Peer(sock, (to, port), ready=False)  # until it says hello
+                c.pings = True
+                self.talk(c, greet=False)
             except WrongPassword:
-                print("The friend's PC refused the password. Use the password of the server you join (from their invite).")
+                print("The other PC refused the password. Use the password of the server you join (from the invite).")
                 return 3
             except (OSError, ConnectionError, ValueError) as e:
-                log(f"not connected to the friend's relay ({e}); retrying in {backoff:.0f} s")
+                log(f"not connected ({e}); retrying in {backoff:.0f} s")
             time.sleep(backoff)
             backoff = min(backoff * 2, 15.0)
 
-    def serve(self) -> None:
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if hasattr(socket, "SO_EXCLUSIVEADDRUSE") else socket.SO_REUSEADDR, 1)
-        srv.bind((self.bind, self.port))
-        srv.listen(4)
-        self.watcher.start()
-        while True:
-            sock, addr = srv.accept()
-            threading.Thread(target=self._handshake, args=(sock, addr), daemon=True).start()
 
-
-# ---------------------------------------------------------------- Ollama keep-warm (host)
+# ---------------------------------------------------------------- Ollama keep-warm (a PC that runs voices)
 
 def ollama_request(path: str, body: dict | None = None, timeout: float = 120) -> dict:
     data = json.dumps(body).encode() if body is not None else None
@@ -579,37 +633,25 @@ def split_address(text: str) -> str:
     return m.group(1) if m else text.strip()
 
 
-def cmd_host(a) -> int:
-    push = a.to is not None
-    if push:
-        state = load_state(PUSH_STATE)
-        to = split_address(a.to) if a.to else state.get("to")
-        if not to:
-            print("Give the address of the friend who runs the server: host --to 1.2.3.4")
-            return 2
-        secret = a.password if a.password is not None else (state.get("password") if state.get("to") == to else None)
-        if secret is None:
-            secret = getpass.getpass("Password of the server you join (from the friend's invite): ")
-        if a.save:
-            save_state({"to": to, "password": secret}, PUSH_STATE)
-    else:
-        secret = a.password if a.password is not None else read_str_password()
-    if secret is None:
-        print(f"No Skyrim Together password found in {STR_INI}; pass --password.")
-        return 2
+def make_relay(a, secret: str) -> tuple[Relay | None, threading.Event]:
+    """What host and join have in common: Mantella.exe in or out of the way, and this PC's own lines watched."""
+    stop = threading.Event()
+    dirs = voice_dirs()
+    if not dirs[0].is_dir():
+        print(f"Mantella's voice folder is missing: {dirs[0]}\nInstall the Mantella mod first (both PCs need it).")
+        return None, stop
+    own = runs_voices()
     try:
-        show_backend()   # hidden while this PC only received the voices
+        set_backend(own)
     except OSError as e:
-        print(f"Could not bring Mantella.exe back: {e}")
-        return 2
-    if not MANTELLA_EXE.exists():
-        print(f"Mantella is not installed at {MOD_DIR}.")
-        return 2
-    dirs = [Path(d) for d in a.watch] if a.watch else voice_dirs()
-    extra = [str(d.relative_to(MO2)) for d in dirs[2:]] if not a.watch else []
-    if extra:
-        log("also watching other copies of the voice folder: " + "; ".join(extra))
-    target = a.voice_target if a.voice_target else None
+        print(f"Could not {'bring back' if own else 'hide'} Mantella.exe: {e}")
+        return None, stop
+    if own and not MANTELLA_EXE.exists():
+        log(f"Mantella.exe is missing in {MOD_DIR}: this PC only receives the other one's voice lines")
+        own = False
+    if len(dirs) > 2:
+        log("also watching other copies of the voice folder: " + "; ".join(str(d.relative_to(MO2)) for d in dirs[2:]))
+    target = a.voice_target if own and a.voice_target else None
     if target is not None:
         try:
             import numpy  # noqa: F401
@@ -617,25 +659,28 @@ def cmd_host(a) -> int:
         except ImportError:
             log("numpy is missing, so Mantella's lines play as quiet as Piper wrote them: pip install numpy")
             target = None
-    host = Host(secret, a.port, dirs, a.bind, target)
-    stop = threading.Event()
-    if not a.no_warm:
+    relay = Relay(secret, dirs, own, target)
+    if own and not a.no_warm:
         threading.Thread(target=keep_warm, args=(stop,), daemon=True).start()
-    if push:
-        log(f"Mantella voice mirror: sending voice lines to {to}, which runs the server")
-    else:
-        ips = ", ".join(local_ips()) or "?"
-        log(f"Mantella voice mirror on TCP {a.port}. Your addresses: {ips}")
-        log("The friend runs: python -I tools/mantella_mirror.py join <your address>")
+    return relay, stop
+
+
+def cmd_host(a) -> int:
+    secret = a.password if a.password is not None else read_str_password()
+    if secret is None:
+        print(f"No server password in {STR_INI}: start hosting first (Host this session), or pass --password.")
+        return 2
+    relay, stop = make_relay(a, secret)
+    if relay is None:
+        return 2
+    log(f"AI voice relay: waiting for the other PC on TCP {a.port}. Your addresses: {', '.join(local_ips()) or '?'}")
     log("Leave this window open while you play. Ctrl+C stops it.")
     try:
-        if push:
-            return host.push(to, a.port)
-        host.serve()
+        relay.serve(a.bind, a.port)
     except KeyboardInterrupt:
         pass
     except OSError as e:
-        print(f"Cannot listen on port {a.port}: {e}")
+        print(f"Cannot listen on port {a.port}: {e} (is a voice relay already running?)")
         return 1
     finally:
         stop.set()
@@ -785,7 +830,7 @@ def cmd_boost(a) -> int:
     return 0
 
 
-# ---------------------------------------------------------------- friend side
+# ---------------------------------------------------------------- the other PC's lines, and Mantella.exe
 
 def write_atomic(target: Path, data: bytes) -> None:
     tmp = target.with_name(f".{target.name}.mirror-tmp")
@@ -811,7 +856,7 @@ def write_atomic(target: Path, data: bytes) -> None:
 
 
 def show_backend() -> bool:
-    """Bring Mantella.exe back on the PC that runs the voices. True when it was hidden."""
+    """Bring Mantella.exe back on a PC that runs its own voices. True when it was hidden."""
     hidden = MANTELLA_EXE.with_name(MANTELLA_EXE.name + HIDDEN_SUFFIX)
     if not hidden.exists():
         return False
@@ -819,18 +864,8 @@ def show_backend() -> bool:
         hidden.unlink()
         return False
     hidden.rename(MANTELLA_EXE)
-    log("brought Mantella.exe back: this PC runs the AI voices")
+    log("brought Mantella.exe back: this PC runs its own AI voices")
     return True
-
-
-def cmd_show_backend(a) -> int:
-    try:
-        show_backend()
-    except OSError as e:
-        print(f"Could not bring Mantella.exe back: {e}")
-        return 1
-    print("Mantella.exe is ready on this PC" if MANTELLA_EXE.exists() else "Mantella is not installed on this PC")
-    return 0
 
 
 def hide_backend() -> None:
@@ -839,149 +874,58 @@ def hide_backend() -> None:
         if hidden.exists():
             hidden.unlink()
         MANTELLA_EXE.rename(hidden)
-        log("hid Mantella.exe on this PC (the other PC runs the voices; outside the co-op fingerprint)")
+        log("hid Mantella.exe on this PC (the AI voices are not set up here; outside the co-op fingerprint)")
 
 
-def cmd_hide_backend(a) -> int:
-    """Friend, before every game start: an update that reinstalls Mantella brings Mantella.exe back.
-
-    The friend's PC is known by its kit folder, not by whether it runs a Skyrim Together server. Its launcher runs
-    show-backend instead while that PC hosts with the voices set up.
-    """
-    if not KIT_INFO.exists():
-        print("This is the PC that runs Mantella (there is no kit folder here), so it needs Mantella.exe: left alone.")
-        return 2
-    try:
+def set_backend(own: bool) -> None:
+    if own:
+        show_backend()
+    else:
         hide_backend()
+
+
+def cmd_backend(a) -> int:
+    """Before every game start: an update that reinstalls Mantella brings Mantella.exe back, also where it can't work."""
+    own = runs_voices()
+    try:
+        set_backend(own)
     except OSError as e:
-        print(f"Could not hide Mantella.exe: {e}")
+        print(f"Could not {'bring back' if own else 'hide'} Mantella.exe: {e}")
         return 1
-    print("Mantella.exe is hidden on this PC" if MANTELLA_EXE.with_name(MANTELLA_EXE.name + HIDDEN_SUFFIX).exists()
-          else "Mantella is not installed on this PC: nothing to hide")
+    if own:
+        print("Mantella.exe is ready on this PC" if MANTELLA_EXE.exists() else "Mantella is not installed on this PC")
+    else:
+        print("the AI voices are not set up on this PC: Mantella.exe is out of the way")
     return 0
-
-
-def receive(sock: socket.socket, dests: list[Path], stats: dict) -> None:
-    while True:
-        head = json.loads(read_line(sock, 65536))
-        if head.get("t") == "ping":
-            continue
-        if head.get("t") != "file":
-            continue
-        name, size = head.get("name"), int(head.get("size", -1))
-        if name not in FILES or not (0 <= size <= MAX_FILE):
-            raise ConnectionError(f"unexpected file from host: {name!r} ({size} bytes)")
-        data = read_exact(sock, size)
-        if hashlib.sha1(data).hexdigest() != head.get("sha1"):
-            raise ConnectionError(f"{name}: checksum mismatch")
-        for d in dests:
-            target = d / name
-            if d == dests[0] or target.exists():  # other folders only shadow the mod when they already hold a copy
-                write_atomic(target, data)
-        stats["files"] += 1
-        transit = (time.time() - float(head.get("sent", time.time()))) * 1000
-        log(f"got {name} ({size // 1024} KB, {transit:.0f} ms in transit)")
-
-
-def listen_for_lines(secret: str, port: int, bind: str, dests: list[Path]) -> int:
-    """This PC runs the server: wait for the Mantella PC to connect and send its voice lines."""
-    stats = {"files": 0}
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if hasattr(socket, "SO_EXCLUSIVEADDRUSE") else socket.SO_REUSEADDR, 1)
-    try:
-        srv.bind((bind, port))
-    except OSError as e:
-        print(f"Cannot listen on port {port}: {e} (is a voice relay already running?)")
-        return 1
-    srv.listen(4)
-    srv.settimeout(1.0)  # so Ctrl+C works while nobody connects
-    log(f"waiting for the Mantella PC on TCP {port} ... leave this window open while you play. Ctrl+C stops it.")
-
-    def serve(sock: socket.socket, addr) -> None:
-        try:
-            with sock:
-                tune(sock)
-                sock.settimeout(10)
-                accept_handshake(sock, secret, MAGIC_PUSH)
-                log(f"connected: NPC lines from {addr[0]}'s Mantella will play on this PC")
-                sock.settimeout(CLIENT_TIMEOUT)
-                receive(sock, dests, stats)
-        except (OSError, ConnectionError, ValueError) as e:
-            log(f"refused {addr[0]}: wrong password" if isinstance(e, WrongPassword) else f"{addr[0]} disconnected ({e}); waiting")
-
-    try:
-        while True:
-            try:
-                sock, addr = srv.accept()
-            except TimeoutError:
-                continue
-            sock.setblocking(True)
-            threading.Thread(target=serve, args=(sock, addr), daemon=True).start()
-    except KeyboardInterrupt:
-        return 0
-    finally:
-        srv.close()
 
 
 def cmd_join(a) -> int:
     state = load_state()
-    if a.listen:
-        secret = a.password if a.password is not None else read_str_password()
-        if secret is None:
-            print(f"No server password in {STR_INI}: start hosting first (Host this session in the Skyrim Co-op window).")
-            return 2
-        dests = [Path(a.dest)] if a.dest else voice_dirs()
-        if not dests[0].is_dir():
-            print(f"Mantella's voice folder is missing: {dests[0]}\nInstall the Mantella mod first (both PCs need it).")
-            return 2
-        if not a.keep_backend and not a.dest:
-            hide_backend()
-        return listen_for_lines(secret, a.port or PORT, a.bind, dests)
-    hostname = a.host or state.get("host")
+    hostname = split_address(a.host) if a.host else state.get("host")
     if not hostname:
-        print("Give the host's address: python -I tools/mantella_mirror.py join 10.147.x.x")
+        print("Give the address of the PC that runs the server: python -I tools/mantella_mirror.py join 1.2.3.4")
         return 2
-    secret = a.password if a.password is not None else state.get("password")
+    secret = a.password if a.password is not None else (state.get("password") if state.get("host") == hostname else None)
     if secret is None:
         secret = getpass.getpass("Skyrim Together server password (same one you connect with): ")
+    port = a.port or state.get("port") or PORT
     if a.save:
         save_state({"host": hostname, "password": secret, "port": a.port})
-        log(f"saved host and password to {LOCAL_STATE} (next time just run: join)")
-    port = a.port or state.get("port") or PORT
-    dests = [Path(a.dest)] if a.dest else voice_dirs()
-    if not dests[0].is_dir():
-        print(f"Mantella's voice folder is missing: {dests[0]}\nInstall the Mantella mod first (both PCs need it).")
+        log(f"saved the address and password to {LOCAL_STATE} (next time just run: join)")
+    relay, stop = make_relay(a, secret)
+    if relay is None:
         return 2
-    if not a.keep_backend and not a.dest:
-        hide_backend()
-    stats = {"files": 0}
-    backoff = 1.0
-    log(f"connecting to {hostname}:{port} ... leave this window open while you play. Ctrl+C stops it.")
-    while True:
-        try:
-            with socket.create_connection((hostname, port), timeout=5) as sock:
-                tune(sock)
-                sock.settimeout(10)
-                connect_handshake(sock, secret, MAGIC)
-                log("connected: NPC lines from the host's Mantella will play on this PC")
-                backoff = 1.0
-                sock.settimeout(CLIENT_TIMEOUT)
-                receive(sock, dests, stats)
-        except KeyboardInterrupt:
-            return 0
-        except WrongPassword:
-            print("The host refused the password. Use the Skyrim Together server password.")
-            return 3
-        except (OSError, ConnectionError, ValueError) as e:
-            log(f"not connected ({e}); retrying in {backoff:.0f} s")
-        try:
-            time.sleep(backoff)
-        except KeyboardInterrupt:
-            return 0
-        backoff = min(backoff * 2, 15.0)
+    log(f"AI voice relay: connecting to {hostname}:{port} ... leave this window open while you play. Ctrl+C stops it.")
+    try:
+        return relay.connect(hostname, port)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        stop.set()
+        time.sleep(0.2)
 
 
-# ---------------------------------------------------------------- Mantella config (host)
+# ---------------------------------------------------------------- Mantella config (a PC that runs voices)
 
 def documents_dir() -> Path:
     try:
@@ -1167,9 +1111,9 @@ def cmd_check(a) -> int:
 
     print("Mantella voices check")
     if MANTELLA_EXE.exists():
-        print(f"  ok      Mantella.exe present")
+        print("  ok      Mantella.exe present")
     elif KIT_INFO.exists() and MANTELLA_EXE.with_name(MANTELLA_EXE.name + HIDDEN_SUFFIX).exists():
-        print("  ok      Mantella.exe present (hidden until this PC hosts)")
+        print("  ok      Mantella.exe present (hidden until the next Play)")
     else:
         bad(f"Mantella.exe missing or hidden: {MANTELLA_EXE}")
     for name in FILES:
@@ -1227,43 +1171,34 @@ def cmd_check(a) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("setup-host", help="voices PC: write Mantella's config.ini for co-op and create the Ollama model")
+    s = sub.add_parser("setup-host", help="set this PC up to run voices: Mantella's config.ini and the Ollama model")
     s.add_argument("--pull", action="store_true", help=f"download {OLLAMA_BASE_MODEL} (6.6 GB) if Ollama doesn't have it")
     s.set_defaults(fn=cmd_setup_host)
-    s = sub.add_parser("check", help="voices PC: check Mantella, Ollama and the profile")
+    s = sub.add_parser("check", help="check Mantella, Ollama and the profile on this PC")
     s.add_argument("--reply", action="store_true", help="also load the model, time one answer and see that it fits the GPU")
     s.set_defaults(fn=cmd_check)
-    s = sub.add_parser("host", help="host: push Mantella voice lines to the friend")
+    s = sub.add_parser("host", help="on the PC that runs the game server: share voice lines with the other PC")
     s.add_argument("--port", type=int, default=PORT)
-    s.add_argument("--to", nargs="?", const="", metavar="FRIEND",
-                   help="the friend runs the server: connect to their PC instead of waiting here (no address: the saved one)")
-    s.add_argument("--save", action="store_true", help=f"with --to: remember the address and password in {PUSH_STATE.relative_to(PROJECT)}")
-    s.add_argument("--password", help="defaults to sPassword from Server/config/STServer.ini (with --to: asked if missing)")
-    s.add_argument("--no-warm", action="store_true", help="don't keep the Ollama model loaded")
-    s.add_argument("--watch", action="append", help="folder to watch instead of the MO2 voice folders (testing)")
+    s.add_argument("--password", help="defaults to sPassword from Server/config/STServer.ini")
     s.add_argument("--bind", default="0.0.0.0", help="address to listen on (127.0.0.1 for a local test)")
-    s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
-                   help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
     s.set_defaults(fn=cmd_host)
+    j = sub.add_parser("join", help="on the other PC: connect to it and share voice lines")
+    j.add_argument("host", nargs="?", help="address of the PC that runs the server (none: the saved one)")
+    j.add_argument("--port", type=int, default=None)
+    j.add_argument("--password", help="the Skyrim Together server password (asked if missing)")
+    j.add_argument("--save", action="store_true", help=f"remember address and password in {LOCAL_STATE.relative_to(PROJECT)}")
+    j.set_defaults(fn=cmd_join)
+    for s in (s, j):
+        s.add_argument("--no-warm", action="store_true", help="don't keep the Ollama model loaded")
+        s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
+                       help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
+    s = sub.add_parser("backend", help="before the game: Mantella.exe ready where the voices are set up, hidden elsewhere")
+    s.set_defaults(fn=cmd_backend)
     s = sub.add_parser("boost", help="measure one voice line's loudness and write a louder copy (testing)")
     s.add_argument("input")
     s.add_argument("output", nargs="?")
     s.add_argument("--target", type=float, default=VOICE_TARGET_LUFS)
     s.set_defaults(fn=cmd_boost)
-    s = sub.add_parser("join", help="friend: receive the host's Mantella voice lines")
-    s.add_argument("host", nargs="?", help="host address (ZeroTier IP or public IP)")
-    s.add_argument("--port", type=int, default=None)
-    s.add_argument("--password", help="the Skyrim Together server password (asked if missing)")
-    s.add_argument("--save", action="store_true", help=f"remember host and password in {LOCAL_STATE.relative_to(PROJECT)}")
-    s.add_argument("--keep-backend", action="store_true", help="don't hide this PC's Mantella.exe")
-    s.add_argument("--dest", help="folder to write into instead of the MO2 voice folders (testing)")
-    s.add_argument("--listen", action="store_true", help="this PC runs the server: wait for the Mantella PC to connect")
-    s.add_argument("--bind", default="0.0.0.0", help="with --listen: address to listen on (127.0.0.1 for a local test)")
-    s.set_defaults(fn=cmd_join)
-    s = sub.add_parser("hide-backend", help="friend: hide this PC's Mantella.exe, so only the other PC runs it")
-    s.set_defaults(fn=cmd_hide_backend)
-    s = sub.add_parser("show-backend", help="bring this PC's Mantella.exe back (it runs the voices)")
-    s.set_defaults(fn=cmd_show_backend)
     a = ap.parse_args(argv)
     return a.fn(a)
 

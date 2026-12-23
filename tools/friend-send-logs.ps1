@@ -1,7 +1,7 @@
 <#
-Send logs to host: puts the logs the host needs to fix a problem on this PC into one zip on the Desktop,
+Send logs: puts the logs needed to fix a problem on this PC into one zip on the Desktop,
 with Skyrim Together's server join details and every password, key and token taken out.
-Run by the launcher's "Send logs to host" button, or by hand:
+Run by the launcher's "Send logs" button, or by hand:
     powershell -ExecutionPolicy Bypass -File tools\friend-send-logs.ps1
 
 In the zip (the newest few of each, each file cut to its last part; 24 MB of text at most before zipping):
@@ -9,7 +9,8 @@ In the zip (the newest few of each, each file cut to its last part; 24 MB of tex
   updater\           the newest .work\update-logs, my-fingerprint.json, the updater's state, friend.py status
   skse\              SKSE crash logs (newest 3), skse64.log and the SKSE plugins' logs
   skyrim-together\   tp_client.log and cef_debug.log, from every place Mod Organizer may have put them
-  voice-relay\       the AI voice relay's saved settings (password removed) and its log, if any
+  voice-relay\       the AI voice relay's saved settings (password removed), its log, if any, and how long Mantella's
+                     answers took (the times only, not what was said)
   mod-organizer\     Mod Organizer's own logs
   papyrus\           the game's script log, if it is turned on
 
@@ -82,7 +83,7 @@ $ScanOnly = @('-----BEGIN [A-Z ]*PRIVATE KEY-----')
 # ------------------------------------------------------------------ secrets this PC knows
 function Get-KnownSecrets {
     $s = New-Object System.Collections.Generic.List[string]
-    # The voice relay saves the Skyrim Together server password here (launcher: AI voice relay, first time).
+    # The voice relay saves the Skyrim Together server password here (launcher: Join friend).
     $mm = Join-Path $Work 'mantella_mirror.json'
     try {
         if (Test-Path -LiteralPath $mm) {
@@ -90,7 +91,7 @@ function Get-KnownSecrets {
             if ($j.password) { $s.Add([string]$j.password) }
         }
     } catch {}
-    # Only on the host: the server's own config, and a test server's copy.
+    # On a PC that has hosted: the server's own config, and a test server's copy.
     foreach ($ini in (Join-Path $Root 'Server\config\STServer.ini'), (Join-Path $Work 'testserver\config\STServer.ini')) {
         try {
             if (Test-Path -LiteralPath $ini) {
@@ -378,6 +379,14 @@ try {
         Add-LogFile $f.FullName "voice-relay\$($f.Name)" 1MB
     }
 
+    # How long Mantella's answers take on this PC. Only the timing part of each line: the log also holds what was said.
+    $mlog = Join-Path $Documents 'My Games\Mantella\logging.log'
+    if (Test-Path -LiteralPath $mlog) {
+        $keep = '^[\d-]+ [\d:,]+ (STT: Speech (detected|ended)|LLM: Getting LLM response|LLM: LLM took [\d.]+ seconds|TTS: (Loading voice model|Model \w+ loaded)|INFO: Prompt sent to LLM \(\d+ tokens\))'
+        $times = @((Read-Shared $mlog).text -split "`r?`n" | ForEach-Object { if ($_ -match $keep) { $Matches[0] } })
+        if ($times.Count) { Add-Text 'voice-relay\mantella-times.txt' ((@($times | Select-Object -Last 1500) -join "`r`n") + "`r`n") }
+    }
+
     foreach ($f in @($sk | Where-Object { $_.Name -notlike 'crash-*' -and $_.Name -ne 'skse64.log' } | Select-Object -First 80)) {
         Add-LogFile $f.FullName "skse\plugins\$($f.Name)" 256KB
     }
@@ -425,12 +434,12 @@ try {
     if ($size -ge 1MB) { $mb = '{0:N1} MB' -f ($size / 1MB) } else { $mb = '{0:N0} KB' -f [Math]::Max(1, $size / 1KB) }
     if (-not $NoClipboard) { $result.clipboard = Set-ZipClipboard $zip }
     if ($result.clipboard) {
-        $result.message = "Saved $Name.zip ($mb) on your Desktop and copied it. In Discord, open your chat with the host and press Ctrl+V to send it."
+        $result.message = "Saved $Name.zip ($mb) on your Desktop and copied it. In Discord, open your chat with the other player and press Ctrl+V to send it."
     } else {
-        $result.message = "Saved $Name.zip ($mb) on your Desktop. Drag it into your Discord chat with the host."
+        $result.message = "Saved $Name.zip ($mb) on your Desktop. Drag it into your Discord chat with the other player."
     }
     if ($OutDir -ne [Environment]::GetFolderPath('Desktop')) { $result.message = $result.message.Replace('on your Desktop', "in $OutDir") }
-    if ($size -gt 10MB) { $result.message += ' It is bigger than Discord allows without Nitro (10 MB): send it another way, or ask the host.' }
+    if ($size -gt 10MB) { $result.message += ' It is bigger than Discord allows without Nitro (10 MB): send it another way.' }
     if (-not $NoExplorer) { Start-Process -FilePath 'explorer.exe' -ArgumentList "/select,`"$zip`"" }
 } catch {
     $result.ok = $false
