@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -20,10 +21,11 @@ CHILD = r'''
 import os, sys, time
 _, done, sound, slow = sys.argv
 for line in sys.stdin:
-    if line.startswith("say"):   # writes the sound file, and closes it a little later, or not at all the first time
+    if line.startswith("say"):   # writes half the sound file, and the rest a little later, or never if there is a file "slow"
         with open(sound, "w") as f:
-            f.write(line[4:].strip()); f.flush()
-            time.sleep(60 if os.path.exists(slow) and not os.remove(slow) else 0.1)
+            f.write(line[4:-3]); f.flush()
+            time.sleep(60 if os.path.exists(slow) and not os.remove(slow) else 0.2)
+            f.write(line[-3:-1])
     sys.stderr.write("x" * 250 + "\n"); sys.stderr.flush()
     open(done, "a").write(".")
     print("Enter command: \n" + ("Model loaded" if line.startswith("load") else "out.wav\nSynthesis complete"), flush=True)
@@ -59,6 +61,7 @@ class Piper:
 
     def change_voice(self, voice):
         self.voices += (voice,)
+        self._last_voice = voice
 
     def _run_piper(self):
         self.process = subprocess.Popen([sys.executable, "-I", "-c", CHILD, DONE, SOUND, SLOW], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -81,7 +84,7 @@ class Talk:
         exec(MANTELLA, self.module.__dict__)
         if fixed:
             fix = load_fix(self.module)
-            fix.WAIT = 1
+            self.wait = fix.WAIT = 1
             fix.apply()
         self.piper = self.module.Piper()
         self.piper._run_piper()
@@ -99,7 +102,21 @@ class Talk:
     def say(self, text: str) -> str:
         """One line the way Mantella does it: make the sound file, then rename it at once. What the file says."""
         self.piper.tts_synthesize(text, str(self.sound), None)
-        return self.sound.rename(self.sound.with_suffix(".new")).read_text()
+        renamed = self.sound.rename(self.sound.with_suffix(".new"))
+        try:
+            return renamed.read_text()
+        finally:
+            renamed.unlink()
+
+    def meanwhile(self, act) -> threading.Thread:
+        """Do something as soon as there is half a line in the sound file."""
+        def wait():
+            while not (self.sound.exists() and self.sound.stat().st_size):
+                time.sleep(0.001)
+            act()
+        t = threading.Thread(target=wait, daemon=True)
+        t.start()
+        return t
 
     def stop(self):
         self.piper.process.kill()
@@ -153,25 +170,51 @@ def test_open_file_as_it_was(folder: Path) -> str:
 
 def test_open_file(folder: Path) -> str:
     t = Talk(folder, fixed=True)
+    p = t.piper
     for n in range(5):
         t.sound.write_text("an earlier line")
         assert t.say(f"line {n}") == f"line {n}", "an earlier line's sound must not pass for this one"
-        t.sound.with_suffix(".new").unlink()
-    assert not t.piper.restarts
-    t.slow.touch()   # Piper doesn't close this one
-    assert t.say("stuck") == "stuck" and t.piper.restarts == 1 and t.piper.voices == ("malenord",)
-    t.sound.with_suffix(".new").unlink()
+    assert p.restarts == 0
+    t.slow.touch()
+    assert t.say("never closed") == "never closed" and p.restarts == 1 and p.voices == ("malenord",)
+    t.meanwhile(lambda: p.process.kill())
+    assert t.say("Piper stops") == "Piper stops", "half a line must not pass for a whole one"
+    assert p.restarts == 2 and p.voices == ("malenord",) * 2
     t.sound.write_text("an earlier line")
-    with open(t.sound):   # and here it isn't Piper that has it open
+    held = open(t.sound)   # now Mantella waits before it speaks
+    threading.Timer(0.2, p.process.kill).start()
+    threading.Timer(0.5, held.close).start()
+    assert t.say("Piper stops before it") == "Piper stops before it" and p.restarts == 3 and p.voices == ("malenord",) * 3
+    t.meanwhile(lambda: p._restart_piper())
+    assert t.say("somebody restarts Piper") == "somebody restarts Piper" and p._last_voice == "malenord"
+    t.stop()
+    return "waits for Piper; a Piper that hangs, stops or is restarted meanwhile says the line again, with its voice"
+
+
+def test_another_program(folder: Path) -> str:
+    t = Talk(folder, fixed=True)
+    p, longest = t.piper, 0
+    for when, restarts, waits in (("before the line", 0, 1), ("while Piper writes", 1, 2)):
+        held = []
+        t.sound.write_text("an earlier line")
+        if waits == 1:
+            held.append(open(t.sound))
+        else:
+            t.sound.unlink()
+            t.meanwhile(lambda: held.append(open(t.sound)))
         began = time.monotonic()
         try:
             t.say("blocked")
             raise SystemExit("it must give up")
         except t.module.TTSServiceFailure:
-            assert time.monotonic() - began < 10
-    assert t.say("free again") == "free again"
+            took = time.monotonic() - began
+        assert p.restarts == restarts and took < waits * t.wait + 1, (when, p.restarts, took)
+        longest = max(longest, took)
+        assert p._last_voice == ("" if restarts else "malenord"), "a new Piper must be told the voice"
+        held[0].close()
+        assert t.say("free again") == "free again"
     t.stop()
-    return "waits for Piper, restarts a stuck one, gives up on another program and works again after it"
+    return f"gives up after {longest / t.wait:.1f} times the limit at most, and the next line works"
 
 
 def test_after_an_update(folder: Path) -> str:

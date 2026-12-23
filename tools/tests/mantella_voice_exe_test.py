@@ -80,7 +80,7 @@ def test():
     result |= {"lines": len(times), "median": sorted(times)[len(times) // 2], "slowest": max(times), "queue": tts.q.qsize(),
                "change after all": say(a, "Good morning to you.")[0], "Piper MB": [used, memory(tts.process.pid)]}
     at[0], lost, slow = "held lines", 0, []
-    def hold(seconds):
+    def hold(seconds, stop_piper):
         while True:
             try:
                 file = open(tts._voiceline_folder + "/out.wav", "rb")
@@ -90,10 +90,15 @@ def test():
         with file:
             while os.fstat(file.fileno()).st_size < 100:
                 time.sleep(0)
+            if stop_piper == "meanwhile":
+                tts.process.kill()
             time.sleep(seconds)
-    for n, seconds in enumerate(job["hold"]):
-        other = threading.Thread(target=hold, args=(seconds,), daemon=True)
+    for n, how in enumerate(job["hold"]):
+        other = threading.Thread(target=hold, args=how, daemon=True)
         other.start()
+        if how[1] == "before":
+            tts.process.kill()
+            tts.process.wait()
         took, file = say(a, f"This is line {n}.")
         slow.append(took)
         lost += not os.path.exists(file)
@@ -106,7 +111,7 @@ def test():
 
 
 class Copy:
-    def __init__(self, install: Path, root: Path, kind: str, texts: list[str], hold: list[float]):
+    def __init__(self, install: Path, root: Path, kind: str, texts: list[str], hold: list[tuple]):
         self.root, self.result = root, None
         theirs, self.soft = install / "MO2/mods/Mantella" / SOFT, root / "Mantella" / SOFT
         for src in theirs.rglob("*"):
@@ -160,9 +165,9 @@ def main() -> int:
     if work.exists() and any(work.iterdir()):
         raise SystemExit(f"{work} is not empty")
     texts = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8")) if len(sys.argv) > 3 else TEXTS * 40
-    held = [0.2] * 10   # seconds
+    held = [(0.2, "")] * 10   # seconds, and when somebody stops Piper
     copies = {k: Copy(install, work / k.replace(" ", "-"), k, t, h) for k, t, h in
-              (("log not read", texts[:40], []), ("queue not emptied", texts, []), ("file not awaited", texts[:4], held), ("fixed", texts, held + [7]))}
+              (("log not read", texts[:40], []), ("queue not emptied", texts, []), ("file not awaited", texts[:4], held), ("fixed", texts, held + [(3, ""), (0.5, "meanwhile"), (0, "before")]))}
     threads = [threading.Thread(target=c.run) for c in copies.values()]
     for t in threads:
         t.start()
@@ -177,9 +182,9 @@ def main() -> int:
     shown = {"Piper stands still": len(unread["restarts at"]) >= 2 and unread["slowest"] > 5,
              "slow voice change": half["queue"] > 2 * len(texts) and half["change after all"] > fixed["change after all"] + 1,
              "lost lines": early["lost"] >= 5}
-    # 7 seconds is over the limit of 5: one restart of Piper, and the line comes all the same
-    good = (fixed["restarts at"] == ["held lines"] and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
-            and not fixed["lost"] and fixed["slowest held"] < 12)
+    # 3 seconds is over the limit of 2. For that line and the two where Piper is stopped: a restart, and the line comes all the same
+    good = (fixed["restarts at"] == ["held lines"] * 3 and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
+            and not fixed["lost"] and fixed["slowest held"] < 8)
     for fault, seen in shown.items():
         print(f"without its part of the fix, {fault}:", "yes" if seen else "NO: did Mantella change?")
     print("fixed copy:", "PASSED" if good else "FAILED")
