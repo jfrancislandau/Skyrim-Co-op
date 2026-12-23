@@ -240,10 +240,14 @@ inside Mantella's voice folder.
     talking, a second "end" is ignored, the NPC's memory is saved once, the next
     conversation works, and a game that crashes while the NPC thinks ends the
     conversation with its memory saved.
+  - The same with a pretend microphone that plays a recorded sentence (the real one is
+    blocked in the test). While the NPC waits for your words: "end" is answered in
+    about 3 seconds, memory included, and the mic closes. It also closes when the game
+    is gone, and a new conversation starts at once and hears you. The Mantella without
+    the fix showed the old faults in the same test.
   - Tested with stand-in programs: closing a leftover Mantella.exe, but not a
     separate copy of it, and not while a game runs.
-  - Not tested yet: closing the mic and ending while the NPC waits for your words in
-    the real Mantella.exe, and all of it in the game.
+  - Not tested yet: all of it in the game, with a real microphone.
 - **The Mantella spell and the other player** (read in Skyrim Together's source, not
   seen in the game): Skyrim Together repeats a player's spell on the other PC, and
   Mantella's own script would start a conversation there too. If both PCs run the voices,

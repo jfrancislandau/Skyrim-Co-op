@@ -4,12 +4,13 @@ minutes.
 
   python -I tools/tests/mantella_exe_test.py <folder with MO2> <empty work folder on the same drive> [--typed]
 
-It starts Mantella.exe, so only the holder of the game lock may run it (.work/coord). With --typed the player types and
-Mantella has no microphone at all, so it needs no lock if <folder with MO2> is a real copy of the installed Mantella
-(the test's own copies are hard links to it). It then checks everything except ending in silence and closing the mic.
+With --typed the player types and Mantella never listens: a shorter run without ending in silence and closing the mic.
+It needs no game lock (.work/coord) if <folder with MO2> is a real copy of the installed Mantella (the test's own copies
+are hard links to it).
 The copies have their own port, settings, memories and voice folder: the installed Mantella, its config.ini and the NPCs'
-memories are not touched, no sound is played and the real microphone stays closed. The test doesn't start while Skyrim
-runs, and stops if it starts. Not run by the release build.
+memories are not touched and no sound is played. The real microphone can't open: inside the copies every real sound
+stream raises an error, and no conversation starts in a copy that hasn't confirmed that; both copies then stop. The test
+doesn't start while Skyrim runs, and stops if it starts. Not run by the release build.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from skylib import build as bld  # noqa: E402
 INTERNAL = "SKSE/Plugins/MantellaSoftware/_internal"
 NO_WINDOW = 0x08000000
 STAND_INS = '''"""Test only, loaded before the rest of Mantella: no sounds, and a microphone that hears say.wav when it appears
-and leaves a file "open" while it is on."""
+and leaves a file "open" while it is on. The real sound streams are blocked twice, and only then it says "safe"."""
 import os, threading, time, winsound, wave
 from pathlib import Path
 import numpy as np
@@ -69,9 +70,39 @@ class InputStream:
     def close(self):
         pass
 
+class Blocked(RuntimeError):
+    pass
+
+def refuse(*a, **k):
+    raise Blocked("no real sound in this test")
+
+class Library:
+    """PortAudio without the calls that open a stream."""
+    def __init__(self, real):
+        self.__dict__["real"] = real
+    def __getattr__(self, name):
+        return refuse if name in ("Pa_OpenStream", "Pa_OpenDefaultStream", "Pa_StartStream") else getattr(self.real, name)
+
+real = [c for c in vars(sounddevice).values() if isinstance(c, type) and issubclass(c, sounddevice._StreamBase)]
+sounddevice._StreamBase.__init__ = refuse
+sounddevice._lib = Library(sounddevice._lib)
+for c in real:   # raw, input, output and both
+    setattr(sounddevice, c.__name__, type(c.__name__, (), {"__init__": refuse}))
+sounddevice.play = sounddevice.rec = sounddevice.playrec = refuse
 sounddevice.InputStream = InputStream
-winsound.PlaySound = lambda *a: None
+winsound.PlaySound = winsound.Beep = winsound.MessageBeep = lambda *a: None
+
+assert len(real) >= 7 and sounddevice._lib.Pa_OpenStream is refuse
+for c in real:   # also for somebody who got hold of the real class before
+    try:
+        c()
+    except Blocked:
+        continue
+    raise SystemExit(f"{c.__name__} is not blocked")
+(FOLDER / "safe").touch()   # last
 '''
+UNSAFE = threading.Event()   # a copy without the stand-in: stop everything
+
 SHORT_QUIET = '''"""Test only."""
 def apply():
     try:
@@ -357,6 +388,9 @@ class Copy:
                     break
                 except OSError:
                     time.sleep(0.5)
+            if not (self.mic / "safe").exists():
+                UNSAFE.set()
+                raise RuntimeError("the pretend microphone is not in place: no conversation started")
             (self.spoken if words else self.typed)(r, words)
             r["proximity on"] = self.log("Co-op fix on: proximity")
             text = (self.root / "user" / "logging.log").read_text("utf-8", "replace")
@@ -391,12 +425,12 @@ def main() -> int:
     runs = [threading.Thread(target=c.run, args=(words,)) for c in copies.values()]
     for t in runs:
         t.start()
-    while any(t.is_alive() for t in runs):
+    while any(t.is_alive() for t in runs) or UNSAFE.is_set():
         time.sleep(1)
-        if skyrim_runs():
+        if UNSAFE.is_set() or skyrim_runs():
             for c in copies.values():
                 c.stop()
-            raise SystemExit("Skyrim has started: stopped")
+            raise SystemExit("the pretend microphone is not in place: stopped" if UNSAFE.is_set() else "Skyrim has started: stopped")
     for name, c in copies.items():
         print(name, json.dumps(c.results, indent=1))
     r = copies["fixed"].results
