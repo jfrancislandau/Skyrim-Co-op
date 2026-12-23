@@ -1,8 +1,12 @@
 // Same Bodies: an SKSE plugin for Skyrim SE 1.6.1170 with Skyrim Together 1.8.4. bodies.h decides; this file
-// connects it to the game and to the other PCs. Built by tools/body_sync.py against the SKSE source in MO2/downloads.
+// connects it to the game. Built by tools/body_sync.py against the SKSE source in MO2/downloads.
 //
-// It only ever moves the ragdoll of an actor that is dead and that another PC owns. It never touches references,
-// inventories or saves, so loot, quests and what Skyrim Together sends stay exactly as they were.
+// Skyrim Together keeps the reference of somebody else's corpse, and with it what is seen of it, where its owner has it.
+// But the ragdoll, the solid part that the crosshair finds, falls by itself on every PC: it can end up elsewhere, or
+// never get into the physics world at all. This plugin puts it into the world and to where the body is seen.
+//
+// It only ever touches the ragdoll of an actor that is dead and that another PC owns, on this PC alone. It sends nothing
+// and leaves references, inventories and saves alone, so loot, quests and what Skyrim Together sends stay as they were.
 //
 // With a file named SameBodies.test next to the DLL it moves nothing at all and logs what it sees: see measure.h.
 #include "skse64/GameAPI.h"
@@ -22,9 +26,11 @@
 #include <cstdarg>
 #include <cstddef>
 #include <fstream>
-#include <mutex>
+#include <map>
 #include <set>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "bodies.h"
 
@@ -51,8 +57,13 @@ constexpr size_t kNodeBody = 0x20, kHavokObject = 0x10;      // bhkNiCollisionOb
 constexpr size_t kWorld = 0x10, kFilter = 0x4C;              // hkpWorldObject
 constexpr size_t kMotion = 0x150;                            // hkpEntity
 constexpr size_t kMotionType = 0x10, kPosition = 0x50, kRotation = 0x90, kVelocity = 0xE0;  // hkpMotion
+constexpr size_t kGetManager = 2;                                                           // IAnimationGraphManagerHolder, virtual
+constexpr size_t kReferences = 0x8, kGraphs = 0x40, kGraphCount = 0x50, kUpdateLock = 0xA0;  // BSAnimationGraphManager
+constexpr size_t kGraphWorld = 0x238;                                                       // BShkbAnimationGraph
+constexpr size_t kHasRagdoll = 1, kAddRagdollToWorld = 2;                                   // the same, virtual
 constexpr size_t kGetPosition = 0x33, kGetRotation = 0x34, kSetPositionAndRotation = 0x37;  // bhkRigidBody, virtual
 constexpr size_t kSetLinearVelocity = 0x10, kSetAngularVelocity = 0x11;                     // hkpMotion, virtual
+constexpr UInt32 kLayer = 0x7F, kLiving = 8, kDead = 32;                                     // of the filter: what kind of thing it is
 constexpr UInt8 kFixed = 5;                                                                 // hkpMotion type
 static_assert(offsetof(Actor, race) == 0x1F8, "Actor");
 static_assert(offsetof(TESObjectCELL, worldSpace) == 0x128, "TESObjectCELL");
@@ -111,49 +122,6 @@ bool KnownSkyrimTogether() {
            code.find(std::string(owner, sizeof(owner) - 1)) != std::string::npos;
 }
 
-// The part of STR Plugin Messaging API 0.10's interface that is used here.
-struct Channel {
-    typedef UInt32 (*Callback_t)(const void* message, void*);
-    struct Target { UInt32 kind; UInt64 connection; const char* name; };
-    struct Incoming { const char* channel; const void* data; size_t size; };
-    struct Interface {
-        UInt32 version;
-        UInt32 (*registerChannel)(const char*, void (*)(const Incoming*, void*), void*, UInt64* handle);
-        UInt32 (*unregisterChannel)(UInt64);
-        UInt32 (*send)(const char*, Target, const void*, size_t, UInt32 flags);
-    };
-    static constexpr UInt32 kEverybody = 4, kReliableInOrder = 3;
-    static constexpr const char* kName = "coop.same-bodies.1";
-
-    const Interface* api = nullptr;
-    bool (*connected)() = nullptr;  // asking first keeps the messaging mod from logging every try while playing alone
-    std::mutex mutex;
-    std::vector<Message> arrived;  // the callback runs on a thread of its own; the game thread empties this
-
-    bool Open() {
-        HMODULE dll = GetModuleHandleW(L"STRPluginMessagingAPI.dll");
-        typedef UInt32 (*Query_t)(UInt32, const Interface**);
-        auto query = dll ? reinterpret_cast<Query_t>(GetProcAddress(dll, "STR_QueryPluginMessagingInterface")) : nullptr;
-        if (!query || query(2, &api) != 0 || !api) return api = nullptr, false;
-        UInt64 handle = 0;
-        const UInt32 result = api->registerChannel(kName, [](const Incoming* m, void* self) {
-            Message message;
-            if (!m || !m->data || !Unpack(m->data, m->size, message)) return;
-            auto* channel = static_cast<Channel*>(self);
-            std::lock_guard<std::mutex> lock(channel->mutex);
-            if (channel->arrived.size() < 500) channel->arrived.push_back(std::move(message));
-        }, this, &handle);
-        if (result != 0) Log("ERROR: the messaging mod refused the channel (%u)", result), api = nullptr;
-        if (HMODULE bridge = GetModuleHandleW(L"STRPluginMessagingBridge.dll"))
-            connected = reinterpret_cast<bool (*)()>(GetProcAddress(bridge, "STRPM_IsSTRSessionConnected"));
-        return api != nullptr;
-    }
-    std::vector<Message> Take() {
-        std::lock_guard<std::mutex> lock(mutex);
-        return std::exchange(arrived, {});
-    }
-} g_channel;
-
 // ---------------------------------------------------------------- ragdolls
 
 const char* ClassOf(void* object) {  // of anything made from NiObject, as the game itself calls it
@@ -181,12 +149,14 @@ struct Bone {
     char *wrapper, *body;  // the game's bhkRigidBody and Havok's own
 };
 
-// The parts of a ragdoll, whether or not they are in the physics world now (WorldLock::Holds tells). Many skeletons also have a node that keeps characters apart while they live
-// ("CharacterBumper"): that is a phantom, a much smaller object without most of what is read and called here.
+// The parts of a ragdoll, whether or not they are in the physics world now (WorldLock::Holds tells). Many skeletons also
+// have a node that keeps characters apart while they live ("CharacterBumper"): that is a phantom, a much smaller object
+// without most of what is read and called here. A weapon or torch in the hand is solid too, but no part of the ragdoll;
+// only the ragdoll's parts are blended with the animation.
 std::vector<Bone> Collect(NiAVObject* root) {
     std::vector<Bone> bones;
-    Walk(root, [&](NiAVObject* node, char*, char* wrapper) {
-        if (!node->m_name || !wrapper || !Is(wrapper, kRigidBody)) return;
+    Walk(root, [&](NiAVObject* node, char* collision, char* wrapper) {
+        if (!wrapper || !Is(collision, "bhkBlendCollisionObject") || !Is(wrapper, kRigidBody)) return;
         char* body = At<char*>(wrapper, kHavokObject);
         if (body && At<UInt8>(body, kMotion + kMotionType) != kFixed) bones.push_back({node, wrapper, body});
     });
@@ -195,13 +165,17 @@ std::vector<Bone> Collect(NiAVObject* root) {
 
 // Read and written through the wrapper only: some bodies (bhkRigidBodyT, in atronachs, dwarven spiders and others) sit
 // beside their bone, and the wrapper takes that into account in both directions.
-Part Where(const Bone& bone) {
+Seat Solid(const Bone& bone) {
     typedef void (*Get_t)(void*, float*);
     alignas(16) float at[4] = {}, turn[4] = {};
     Virtual<Get_t>(bone.wrapper, kGetPosition)(bone.wrapper, at);
     Virtual<Get_t>(bone.wrapper, kGetRotation)(bone.wrapper, turn);
     const float unit = 1 / *g_havokScale;
-    return {Hash(bone.node->m_name), {at[0] * unit, at[1] * unit, at[2] * unit}, {turn[0], turn[1], turn[2], turn[3]}};
+    return {{at[0] * unit, at[1] * unit, at[2] * unit}, {turn[0], turn[1], turn[2], turn[3]}};
+}
+Seat Seen(const Bone& bone) {
+    const NiTransform& t = bone.node->m_worldTransform;
+    return {{t.pos.x, t.pos.y, t.pos.z}, FromMatrix(t.rot.data)};
 }
 float Speed(const Bone& bone) {
     const float* v = &At<float>(bone.body, kMotion + kVelocity);
@@ -232,89 +206,90 @@ bool IsBody(Actor* actor) {
     return actor->IsDead(1) && (LifeOf(actor) == 1 || LifeOf(actor) == 2) && !raised;
 }
 
-Body Look(Actor* actor, const std::vector<Bone>& bones) {
-    Body body;
-    TESObjectCELL* cell = actor->parentCell;
-    body.who = {actor->formID, actor->race ? actor->race->formID : 0,
-                !cell ? 0 : cell->worldSpace ? cell->worldSpace->formID : cell->formID,
-                {actor->pos.x, actor->pos.y, actor->pos.z}};
-    body.remote = (Owner(actor) & kRemote) != 0;
-    if (bones.empty()) return body;
+// What there is of a corpse here. `middle` is the first part from the skeleton's root down: everything hangs on it.
+Corpse Look(Actor* actor, const std::vector<Bone>& bones) {
+    Corpse c;
+    c.ref = {actor->pos.x, actor->pos.y, actor->pos.z};
+    c.parts = int(bones.size());
     WorldLock lock(actor, false);
     for (const Bone& bone : bones) {
         if (!lock.Holds(bone)) continue;
-        const Part part = Where(bone);
-        if (!Good(part, body.who.ref)) continue;
-        body.pose.push_back(part);
-        body.speed = (std::max)(body.speed, Speed(bone));
+        const float off = Distance(Solid(bone).at, Seen(bone).at);
+        if (++c.solid == 1) c.apart = off, c.astray = Distance(Seen(bone).at, c.ref);
+        c.worst = (std::max)(c.worst, off);
+        c.speed = (std::max)(c.speed, Speed(bone));
     }
-    return body;
+    return c;
+}
+
+// The ragdoll never got into the world. Its animation graph has the game's own function for that, which other mods
+// (Precision, PLANCK) use as well. The animation event "Ragdoll" and a push do nothing to a corpse like this (tried).
+// Its parts still count as those of somebody alive then, and whoever stands or lies next to it would push it away.
+bool MakeSolid(Actor* actor, const std::vector<Bone>& bones) {
+    for (const Bone& bone : bones)
+        if (At<void*>(bone.body, kWorld)) return false;  // it is in some other cell's world: never into two
+    char* manager = nullptr;
+    void* holder = &actor->animGraphHolder;
+    Virtual<bool (*)(void*, char**)>(holder, kGetManager)(holder, &manager);
+    if (!manager) return false;
+    void* const world = actor->parentCell ? g_physicsWorld(actor->parentCell) : nullptr;
+    bool added = false;
+    {
+        SimpleLocker lock(&At<SimpleLock>(manager, kUpdateLock));
+        // a small array: one graph is kept in place, more are elsewhere
+        char** graphs = At<UInt32>(manager, kGraphs) >> 31 ? &At<char*>(manager, kGraphs + 8) : At<char**>(manager, kGraphs + 8);
+        for (UInt32 i = 0; i < At<UInt32>(manager, kGraphCount); i++) {
+            char* graph = graphs[i];
+            if (!graph || !world || At<void*>(graph, kGraphWorld) != world || !Virtual<bool (*)(void*)>(graph, kHasRagdoll)(graph)) continue;
+            for (const Bone& bone : bones) {
+                UInt32& filter = At<UInt32>(bone.body, kFilter);
+                if ((filter & kLayer) == kLiving) filter = (filter & ~kLayer) | kDead;
+            }
+            added |= Virtual<bool (*)(void*)>(graph, kAddRagdollToWorld)(graph);
+        }
+    }
+    InterlockedDecrement(&At<LONG>(manager, kReferences));  // the one just given to us; the actor holds its own
+    return added;
+}
+
+// The solid body goes to where the seen one is, in one piece: its parts keep their places among each other. Now and then
+// what is seen has gone along with the solid part; then both go back to the reference. That is the middle of the body as
+// it lies for its owner: there, the game keeps the two together.
+void PutRight(Actor* actor, const std::vector<Bone>& bones, bool back) {
+    typedef void (*Set2_t)(void*, float*, float*);
+    typedef void (*Set_t)(void*, float*);
+    WorldLock lock(actor, true);
+    const float scale = *g_havokScale;
+    const Bone* middle = nullptr;
+    Seat from, to;
+    for (const Bone& bone : bones) {
+        if (!lock.Holds(bone)) continue;
+        if (!middle) {
+            middle = &bone, from = Solid(bone), to = Seen(bone);
+            if (back) to.at = {actor->pos.x, actor->pos.y, actor->pos.z};
+        }
+        const Seat seat = Along(from, to, Solid(bone));
+        alignas(16) float place[4] = {seat.at.x * scale, seat.at.y * scale, seat.at.z * scale, 0};
+        alignas(16) float turn[4] = {seat.turn.x, seat.turn.y, seat.turn.z, seat.turn.w};
+        alignas(16) float still[4] = {};
+        Virtual<Set2_t>(bone.wrapper, kSetPositionAndRotation)(bone.wrapper, place, turn);
+        Virtual<Set_t>(bone.body + kMotion, kSetLinearVelocity)(bone.body + kMotion, still);
+        Virtual<Set_t>(bone.body + kMotion, kSetAngularVelocity)(bone.body + kMotion, still);
+    }
+    if (middle) g_wake(middle->body);  // the rest of the ragdoll wakes with it, then sleeps again
 }
 
 bool g_measure = false;
 #include "measure.h"
 
-class Skyrim : public Game {
-public:
-    bool Send(const Message& m) override {
-        if (!g_channel.api || (g_channel.connected && !g_channel.connected())) return false;
-        const std::string data = Pack(m);
-        return g_channel.api->send(Channel::kName, {Channel::kEverybody, 0, nullptr}, data.data(), data.size(),
-                                   Channel::kReliableInOrder) == 0;
-    }
-
-    bool Place(const Body& body, const Pose& pose) override {
-        if (g_measure) {
-            Log("%08X would be laid down like its owner's now, %.0f units off", body.who.id, Apart(body.pose, pose));
-            return false;
-        }
-        TESForm* form = LookupFormByID(body.who.id);
-        Actor* actor = form && form->formType == kFormType_Character ? static_cast<Actor*>(form) : nullptr;
-        if (!actor) return true;
-        const std::vector<Bone> bones = Collect(actor->GetNiNode());
-        WorldLock lock(actor, true);
-        const float scale = *g_havokScale;
-        char* moved = nullptr;
-        for (const Bone& bone : bones) {
-            if (!lock.Holds(bone)) continue;
-            const std::uint32_t name = Hash(bone.node->m_name);
-            const auto to = std::find_if(pose.begin(), pose.end(), [name](const Part& p) { return p.name == name; });
-            if (to == pose.end()) continue;
-            alignas(16) float place[4] = {to->at.x * scale, to->at.y * scale, to->at.z * scale, 0};
-            alignas(16) float turn[4] = {to->turn.x, to->turn.y, to->turn.z, to->turn.w};
-            alignas(16) float still[4] = {};
-            typedef void (*Set2_t)(void*, float*, float*);
-            typedef void (*Set_t)(void*, float*);
-            Virtual<Set2_t>(bone.wrapper, kSetPositionAndRotation)(bone.wrapper, place, turn);
-            Virtual<Set_t>(bone.body + kMotion, kSetLinearVelocity)(bone.body + kMotion, still);
-            Virtual<Set_t>(bone.body + kMotion, kSetAngularVelocity)(bone.body + kMotion, still);
-            moved = bone.body;
-        }
-        if (moved) g_wake(moved);  // the rest of the ragdoll wakes with it, then sleeps again
-        Log("%08X laid down like its owner's, %.0f units off", body.who.id, Apart(body.pose, pose));
-        return true;
-    }
-
-    void Note(const Body& body, const char* text) override { Log("%08X %s", body.who.id, text); }
-
-    void Matched(const Message& m, const Body* body, float off) override {
-        const char* what = m.kind == Kind::Ask ? "question" : m.rests ? "news" : "news (still moving)";
-        if (!body) Log("%s about %08X: no such body here", what, m.who.id);
-        else if (m.kind == Kind::Ask) Log("%s about %08X: that is %08X here, reference %.1f off", what, m.who.id, body->who.id, off);
-        else Log("%s about %08X: that is %08X here, reference %.1f off, body %.0f off", what, m.who.id, body->who.id,
-                 Distance(m.who.ref, body->who.ref), Apart(m.pose, body->pose));
-    }
-};
-Skyrim g_game;
-Bodies g_bodies;
-std::set<UInt32> g_alive;  // actors seen alive, to know a death from a body that was here before
+Corpses g_corpses;
 
 void Step() {
     if (!*g_thePlayer || !(*g_thePlayer)->parentCell) return;
     char* lists = *g_processLists;
     if (!lists) return;
-    std::vector<Body> dead, others;
-    std::set<UInt32> alive, seen;
+    const double now = Now();
+    std::set<UInt32> seen;
     for (size_t offset : kActorArrays) {
         auto& handles = At<tArray<UInt32>>(lists, offset);
         for (UInt32 i = 0; i < handles.count; i++) {
@@ -325,24 +300,24 @@ void Step() {
             auto* actor = static_cast<Actor*>(ref.m_pObject);
             if (Owner(actor) & kPlayer || !seen.insert(actor->formID).second) continue;
             const std::vector<Bone> bones = IsBody(actor) ? Collect(actor->GetNiNode()) : std::vector<Bone>();
-            Body body = Look(actor, bones);
-            if (g_measure) g_measuring.Saw(actor, offset, bones, Now());
-            if (body.pose.empty()) {  // alive, raised, or its ragdoll isn't there yet
-                alive.insert(actor->formID);
-                others.push_back(std::move(body));
-                continue;
+            if (g_measure) g_measuring.Saw(actor, offset, bones, now);
+            if (bones.empty() || !(Owner(actor) & kRemote)) continue;
+            const Corpse c = Look(actor, bones);
+            const Do what = g_corpses.Look(actor->formID, c, now);
+            if (what == Do::Nothing) continue;
+            if (what == Do::MakeSolid) {
+                const bool taken = !g_measure && MakeSolid(actor, bones);
+                Log("%08X is seen but not solid%s", actor->formID, g_measure ? "" : taken ? ": making it so" : ": the game won't have it");
+            } else {
+                const bool back = what == Do::BringBack;
+                Log("%08X is %s %.0f units from where it %s%s", actor->formID, back ? "seen" : "solid", back ? c.astray : c.worst,
+                    back ? "should be" : "is seen", g_measure ? "" : back ? ": brought back" : ": put right");
+                if (!g_measure) PutRight(actor, bones, back);
             }
-            if (g_alive.count(actor->formID)) g_bodies.Died(actor->formID);
-            dead.push_back(std::move(body));
         }
     }
-    g_alive.swap(alive);
-    if (g_measure) g_measuring.After(seen, Now());
-    for (const Message& m : g_channel.Take()) {
-        if (g_measure) g_measuring.News(m, dead, others);
-        g_bodies.Receive(m, Now());
-    }
-    g_bodies.Step(g_game, dead, others, Now());
+    g_corpses.Forget(now);
+    if (g_measure) g_measuring.After(seen, now);
 }
 
 // The game's own thread runs this five times a second. A thread that only waits asks for it.
@@ -355,14 +330,10 @@ struct Turn : TaskDelegate {
 } g_turn;
 
 void OnMessage(SKSEMessagingInterface::Message* message) {
-    if (message->type == SKSEMessagingInterface::kMessage_PreLoadGame) g_bodies.Clear(), g_alive.clear();
+    if (message->type == SKSEMessagingInterface::kMessage_PreLoadGame) g_corpses.Clear();
     if (message->type != SKSEMessagingInterface::kMessage_DataLoaded) return;
     if (!KnownSkyrimTogether()) {
         Log("not running in Skyrim Together 1.8.4: doing nothing");
-        return;
-    }
-    if (!g_channel.Open()) {
-        Log("ERROR: STR Plugin Messaging API is missing: doing nothing");
         return;
     }
     g_measure = SwitchIsThere();
@@ -372,7 +343,7 @@ void OnMessage(SKSEMessagingInterface::Message* message) {
         if (crosshair) crosshair->AddEventSink(&g_measuring);
         Log("MEASURING: SameBodies.test is there, so nothing is moved");
     }
-    Log("ready%s", g_channel.connected ? "" : " (the messaging mod can't tell whether we are connected; trying anyway)");
+    Log("ready");
     std::thread([] {
         for (;; Sleep(200))
             if (!g_asked.exchange(true)) g_tasks->AddTask(&g_turn);
@@ -403,7 +374,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         Log("ERROR: SKSE's task or messaging interface is missing");
         return false;
     }
-    Log("Same Bodies 1 loaded");
+    Log("Same Bodies 2 loaded");
     return true;
 }
 }

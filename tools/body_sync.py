@@ -1,4 +1,4 @@
-"""Build the "Same Bodies" mod: dead bodies lie in the same place for every player.
+"""Build the "Same Bodies" mod: every player can loot every dead body where they see it.
 
   python -I tools/body_sync.py           # test, then (re)write MO2/mods/Same Bodies
   python -I tools/body_sync.py --check   # the same, building twice: stop unless both DLLs are identical
@@ -54,8 +54,6 @@ def test_dll(src: Path, env: dict[str, str]) -> None:
     out = src / "build"
     shutil.copy2(TESTS / "test_body_sync_dll.cpp", out / "test_dll.cpp")
     cl = ["cl", "/nologo", "/EHsc", "/std:c++17", "/W3", "/I../skse64", "/I../common", "/FIcommon/IPrefix.h", "test_dll.cpp"]
-    base.run([*cl, "/DMESSAGING", "/LD", "/Fo:api.obj", "/Fe:STRPluginMessagingAPI.dll"], out, env)
-    shutil.copy2(out / "STRPluginMessagingAPI.dll", out / "STRPluginMessagingBridge.dll")
     base.run([*cl, "/Fe:plain.exe", "ole32.lib"], out, env)
     # the plugin reads the program it runs in: this one gets the pieces of Skyrim Together it looks for
     (out / "together.exe").write_bytes((out / "plain.exe").read_bytes() + b"".join(STR_PROOF))

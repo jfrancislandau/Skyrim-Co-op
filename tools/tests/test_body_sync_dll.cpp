@@ -3,7 +3,7 @@
 //
 // As in test_spell_hotkeys_dll.cpp, a large empty block stands where the game would be, with pretend functions and
 // objects at the game's own addresses, and every offset is written out by hand from the published layouts instead of
-// taken from the headers the DLL is built with. The same file with /DMESSAGING is both DLLs of the pretend messaging mod.
+// taken from the headers the DLL is built with.
 #include "skse64/PluginAPI.h"
 #include "skse64/gamethreads.h"
 
@@ -14,16 +14,6 @@
 #include <map>
 #include <string>
 #include <vector>
-
-#ifdef MESSAGING
-static const void* g_interface;
-extern "C" __declspec(dllexport) void Use(const void* i) { g_interface = i; }
-extern "C" __declspec(dllexport) UInt32 STR_QueryPluginMessagingInterface(UInt32 version, const void** out) {
-    *out = g_interface;
-    return version == 2 && g_interface ? 0 : 2;
-}
-extern "C" __declspec(dllexport) bool STRPM_IsSTRSessionConnected() { return *static_cast<const bool*>(g_interface); }
-#else
 
 static int g_failed = 0, g_checks = 0;
 #define CHECK(what)                                          \
@@ -58,8 +48,9 @@ struct Calls {
 
 constexpr float kScale = 0.0142875f;
 static ULONGLONG g_clock = 5000000;
-static int g_locks = 0, g_locked = 0, g_reading = 0, g_woken = 0, g_moved = 0;
-static Calls g_actorCalls, g_nodeCalls, g_wrapperCalls, g_offsetCalls, g_phantomCalls, g_collisionCalls, g_spCollisionCalls, g_motionCalls;
+static int g_locks = 0, g_locked = 0, g_reading = 0, g_woken = 0, g_moved = 0, g_told = 0;
+static bool g_works = true, g_noWorld = false;
+static Calls g_actorCalls, g_nodeCalls, g_wrapperCalls, g_offsetCalls, g_phantomCalls, g_collisionCalls, g_spCollisionCalls, g_heldCalls, g_motionCalls, g_holderCalls, g_graphCalls;
 static Object<0xC600> g_physics;
 static Object<0x20> g_havokWorld, g_otherWorld;
 static Object<0x148> g_cell, g_interior;
@@ -72,6 +63,7 @@ static std::map<UInt32, void*> g_refs;  // handle and form id are the same numbe
 struct Class { const char* name; const Class* parent; };  // NiRTTI
 static const Class kObject{"NiObject", nullptr}, kNiCollision{"bhkNiCollisionObject", &kObject},
     kBlendCollision{"bhkBlendCollisionObject", &kNiCollision}, kSPCollision{"bhkSPCollisionObject", &kNiCollision},
+    kHeld{"bhkAttachmentCollisionObject", &kNiCollision},
     kWorldObject{"bhkWorldObject", &kObject}, kRigid{"bhkRigidBody", &kWorldObject}, kRigidT{"bhkRigidBodyT", &kRigid},
     kPhantom{"bhkSimpleShapePhantom", &kWorldObject};
 template <const Class* C> const Class* ClassOf(void*) { return C; }
@@ -98,12 +90,18 @@ struct Limb {
 };
 struct Npc {
     Object<0x3B0> actor;
+    Object<0xB0> manager;  // BSAnimationGraphManager
+    Object<0x240> graph, bare;  // BShkbAnimationGraph; the second is for a creature that has two, and has no ragdoll
+    void* graphs[2] = {bare, graph};
     std::vector<Limb*> limbs;
     std::vector<void*> children;
-    Limb* bumper;
-    bool dead = false, loaded = true;
+    Limb *bumper, *weapon;
+    bool dead = false, loaded = true, hasManager = true;
     Npc(UInt32 id, const char* const* names, int count, float x, UInt32 flags) {
-        At<void*>(actor, 0) = g_actorCalls.f;
+        At<void*>(actor, 0) = g_actorCalls.f, At<void*>(actor, 0x38) = g_holderCalls.f;
+        At<void*>(graph, 0) = At<void*>(bare, 0) = g_graphCalls.f, At<UInt32>(manager, 8) = 1;
+        At<void*>(graph, 0x238) = At<void*>(bare, 0x238) = g_physics;
+        At<UInt32>(manager, 0x40) = 0x80000001, At<void*>(manager, 0x48) = graph, At<UInt32>(manager, 0x50) = 1;
         At<UInt32>(actor, 0x14) = id, At<UInt8>(actor, 0x1A) = 62;
         At<UInt32>(actor, 0x28) = 1;  // reference count
         At<float>(actor, 0x54) = x, At<float>(actor, 0x58) = 200, At<float>(actor, 0x5C) = 30;
@@ -117,8 +115,10 @@ struct Npc {
         At<void*>(bumper->wrapper, 0) = g_phantomCalls.f, At<void*>(bumper->wrapper, 0x10) = Phantom();
         At<void*>(Grow("Nothing 1")->collision, 0x20) = nullptr;
         At<void*>(Grow("Nothing 2")->wrapper, 0x10) = nullptr;
-        for (int i = 0; i < 3; i++) limbs.pop_back();
-        Lie(x);
+        weapon = Grow("Weapon  (00013790)");  // solid too, but it hangs on the hand
+        At<void*>(weapon->collision, 0) = g_heldCalls.f;
+        for (int i = 0; i < 4; i++) limbs.pop_back();
+        Lie(x), Show(x);
         g_refs[id] = actor;
     }
     Limb* Grow(const char* name) {
@@ -143,14 +143,30 @@ struct Npc {
     float* Place(int i) { return &At<float>(limbs[i]->body, 0x1A0); }
     float* Turn(int i) { return &At<float>(limbs[i]->body, 0x1E0); }
     float* Speed(int i) { return &At<float>(limbs[i]->body, 0x230); }
-    void Lie(float x) {
+    float Beside(int i) { return At<void*>(limbs[i]->wrapper, 0) == g_offsetCalls.f ? 25.f : 0.f; }  // see kBeside
+    float* Drawn(int i) { return &At<float>(limbs[i]->node, 0x7C + 0x24); }
+    void InWorld(bool in) { for (Limb* l : limbs) At<void*>(l->body, 0x10) = in ? static_cast<void*>(g_havokWorld) : nullptr; }
+    // The solid parts in a row along x, or turned a quarter to the left (then along y); every part itself turned as well.
+    void Lie(float x, bool left = false) {
         for (int i = 0; i < int(limbs.size()); i++) {
-            Place(i)[0] = (x + 10 * i) * kScale, Place(i)[1] = 200 * kScale, Place(i)[2] = 35 * kScale;
-            Turn(i)[0] = Turn(i)[1] = 0, Turn(i)[2] = 0.6f, Turn(i)[3] = 0.8f;
-            for (int k = 0; k < 3; k++) At<float>(limbs[i]->node, 0x7C + 0x24 + 4 * k) = Place(i)[k] / kScale;  // drawn there too
+            Place(i)[0] = (x + Beside(i) + (left ? 0 : 10 * i)) * kScale, Place(i)[1] = (200.f + (left ? 10 * i : 0)) * kScale, Place(i)[2] = 35 * kScale;
+            Turn(i)[0] = Turn(i)[1] = 0, Turn(i)[2] = left ? 0.98994949f : 0.6f, Turn(i)[3] = left ? 0.14142136f : 0.8f;
+        }
+    }
+    void Show(float x) {  // the row that is seen, turned like Lie(x)
+        for (int i = 0; i < int(limbs.size()); i++) {
+            Drawn(i)[0] = x + 10 * i, Drawn(i)[1] = 200, Drawn(i)[2] = 35;
             const float turned[] = {0.28f, -0.96f, 0, 0.96f, 0.28f, 0, 0, 0, 1}, straight[] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
             memcpy(&At<float>(limbs[i]->node, 0x7C), i == 3 ? straight : turned, 36);  // all but one as their body is
         }
+    }
+    bool LiesAt(float x) {  // in a row along x again, every part turned as it should be and at rest
+        for (int i = 0; i < int(limbs.size()); i++) {
+            if (std::fabs(Place(i)[0] / kScale - Beside(i) - (x + 10 * i)) > 0.2f || std::fabs(Place(i)[1] / kScale - 200) > 0.2f ||
+                std::fabs(Place(i)[2] / kScale - 35) > 0.2f || std::fabs(Turn(i)[2] - 0.6f) > 0.001f || std::fabs(Turn(i)[3] - 0.8f) > 0.001f ||
+                Speed(i)[1] != 0 || Speed(i)[4 + 2] != 0) return false;
+        }
+        return true;
     }
 };
 static std::vector<Npc*> g_npcs;
@@ -185,7 +201,28 @@ static void SetPositionAndRotationT(void* wrapper, float* place, float* turn) {
 static void SetLinear(void* motion, float* v) { CHECK(g_locked == 1); memcpy(&At<float>(motion, 0xE0), v, 16); }
 static void SetAngular(void* motion, float* v) { CHECK(g_locked == 1); memcpy(&At<float>(motion, 0xF0), v, 16); }
 static void Wake(void*) { CHECK(g_locked == 1); ++g_woken; }
-static void* PhysicsWorld(void* cell) { CHECK(cell == g_cell || cell == g_interior); return g_physics; }
+static bool GetManager(void* holder, void** out) {
+    Npc* n = Of(static_cast<char*>(holder) - 0x38);
+    *out = n->hasManager ? n->manager.bytes : nullptr;
+    if (n->hasManager) ++At<UInt32>(n->manager, 8);
+    return n->hasManager;
+}
+static Npc* WhoseGraph(void* graph) {
+    for (Npc* n : g_npcs) if (graph == n->graph || graph == n->bare) return n;
+    return Unexpected(), nullptr;
+}
+static bool HasRagdoll(void* graph) { return graph == WhoseGraph(graph)->graph; }
+static bool AddRagdoll(void* graph) {
+    Npc* n = WhoseGraph(graph);
+    CHECK(g_locked + g_reading == 0 && graph == n->graph);
+    CHECK(At<UInt32>(n->manager, 0xA0) == GetCurrentThreadId() && At<UInt32>(n->manager, 0xA4) == 1);  // its update lock is held
+    for (Limb* l : n->limbs) CHECK(At<UInt32>(l->body, 0x4C) == 0x10120020);  // no longer the parts of somebody alive
+    CHECK(At<UInt32>(n->weapon->body, 0x4C) == 0x10120008);
+    ++g_told;
+    if (g_works) n->InWorld(true);
+    return g_works;
+}
+static void* PhysicsWorld(void* cell) { CHECK(cell == g_cell || cell == g_interior); return g_noWorld ? nullptr : g_physics.bytes; }
 static void Lock(void* lock) { CHECK(lock == g_physics.bytes + 0xC598 && g_locked + g_reading == 0); ++g_locks, ++g_locked; }
 static void Unlock(void*) { --g_locked; }
 static void LockRead(void* lock) { CHECK(lock == g_physics.bytes + 0xC598 && g_locked + g_reading == 0); ++g_reading; }
@@ -210,6 +247,7 @@ static void BuildWorld() {
     *reinterpret_cast<float*>(Address(0x017849DC)) = kScale;
     g_actorCalls.f[0x99] = IsDead, g_actorCalls.f[0x70] = Get3D, g_nodeCalls.f[3] = AsNode;
     g_collisionCalls.f[2] = ClassOf<&kBlendCollision>, g_spCollisionCalls.f[2] = ClassOf<&kSPCollision>;
+    g_heldCalls.f[2] = ClassOf<&kHeld>, g_holderCalls.f[2] = GetManager, g_graphCalls.f[1] = HasRagdoll, g_graphCalls.f[2] = AddRagdoll;
     g_wrapperCalls.f[2] = ClassOf<&kRigid>, g_offsetCalls.f[2] = ClassOf<&kRigidT>, g_phantomCalls.f[2] = ClassOf<&kPhantom>;
     g_wrapperCalls.f[0x33] = GetPosition, g_offsetCalls.f[0x33] = GetPositionT;
     g_wrapperCalls.f[0x34] = g_offsetCalls.f[0x34] = GetRotation;
@@ -236,27 +274,6 @@ static TaskDelegate* volatile g_task;
 static void* QueryInterface(UInt32 id) {
     return id == kInterface_Messaging ? (void*)&g_messaging : id == kInterface_Task ? (void*)&g_tasks : nullptr;
 }
-
-struct Incoming { const char* channel; const void* data; size_t size; UInt64 rest[6]; };
-struct Target { UInt32 kind; UInt64 connection; const char* name; };
-static void (*g_receive)(const Incoming*, void*);
-static void* g_user;
-static std::string g_channel;
-static std::vector<std::string> g_sent;
-static UInt32 g_answer = 0;
-static int g_tries = 0;
-static bool g_connected = true;
-static UInt32 Register(const char* channel, void (*f)(const Incoming*, void*), void* user, UInt64* handle) {
-    g_channel = channel, g_receive = f, g_user = user, *handle = 7;
-    return 0;
-}
-static UInt32 Send(const char* channel, Target target, const void* data, size_t size, UInt32 flags) {
-    CHECK(g_channel == channel && target.kind == 4 && flags == 3 && g_connected);
-    ++g_tries;
-    if (g_answer == 0) g_sent.emplace_back(static_cast<const char*>(data), size);
-    return g_answer;
-}
-static struct { UInt32 version = 2; void* f[6] = {(void*)Register, nullptr, (void*)Send}; } g_api;
 
 static std::wstring g_documents;  // a folder of this run's own
 static HRESULT WINAPI Documents(const GUID&, DWORD, HANDLE, PWSTR* path) {
@@ -295,14 +312,6 @@ static void Run(double seconds) {
     for (int i = 0; i < seconds * 5; i++) g_clock += 200, ShowLists(), g_task->Run();
     CHECK(g_locked == 0 && g_reading == 0);
 }
-static void Deliver(const std::string& data) {  // on another thread's stack in real life; the bytes are only lent
-    char* lent = Exactly(data.size());
-    memcpy(lent, data.data(), data.size());
-    Incoming m = {g_channel.c_str(), lent, data.size()};
-    g_receive(&m, g_user);
-    DWORD old;
-    if (!data.empty()) VirtualProtect(lent, data.size(), PAGE_NOACCESS, &old);
-}
 static void Tell(SKSEMessagingInterface& , UInt32 type) {
     SKSEMessagingInterface::Message m = {"SKSE", type, 0, nullptr};
     g_onMessage(&m);
@@ -310,38 +319,36 @@ static void Tell(SKSEMessagingInterface& , UInt32 type) {
 
 // With SameBodies.test next to the DLL: nothing is moved, and the log tells enough to see why bodies differ.
 static void Measure(Npc& mine, Npc& theirs, void* sink) {
-    mine.Die(), mine.Lie(1100), theirs.Die();
+    mine.Die(), theirs.Die();
     Run(1);
     At<void*>(theirs.limbs[4]->body, 0x10) = g_otherWorld;  // as when a corpse is carried off
-    At<float>(theirs.limbs[2]->node, 0x7C + 0x24) += 70;    // drawn elsewhere than where it is solid
-    Run(1.5);
-    CHECK(g_sent.size() == 1);
-    std::string news = g_sent.at(0);
-    At<UInt32>(&news[0], 4) = 0x1A6A5, At<float>(&news[0], 16) = 2000;
-    Deliver(news);
+    theirs.Drawn(0)[0] += 70;                               // drawn elsewhere than where it is solid
+    Run(2);
     struct { void* ref; } event = {theirs.actor};
     (*static_cast<void (***)(void*, void*, void*)>(sink))[1](sink, &event, nullptr);
     Run(30);
-    CHECK(g_moved == 0 && g_locks == 0 && g_woken == 0);
+    theirs.InWorld(false), Run(60);
+    CHECK(g_moved == 0 && g_locks == 0 && g_woken == 0 && g_told == 0);
     g_handles[0] = {0x14, 0x1A6A5}, g_handles[2].clear();  // mine is loaded but in no list
     event.ref = mine.actor;
     Run(1);
     (*static_cast<void (***)(void*, void*, void*)>(sink))[1](sink, &event, nullptr);
     CHECK(LogText(L"SameBodies.log").empty());  // the first game on this PC has that one open
     const std::string log = LogText(L"SameBodies-2.log");
-    CHECK(Count(log, "MEASURING: SameBodies.test is there") == 1 && Count(log, "would be laid down") == 1);
+    CHECK(Count(log, "MEASURING: SameBodies.test is there") == 1);
+    CHECK(Count(log, "0001A6A5 is solid 70 units from where it is seen\n") >= 3 && Count(log, "0001A6A5 is seen but not solid\n") >= 1);
     CHECK(Count(log, "'CharacterBumper' bhkSPCollisionObject > bhkSimpleShapePhantom; bone") == 4);  // both, twice
     CHECK(Count(log, "'NPC COM' bhkBlendCollisionObject > bhkRigidBodyT; motion 1, layer 0; bone") == 4);
+    CHECK(Count(log, "'Weapon  (00013790)' bhkAttachmentCollisionObject > bhkRigidBody") == 4);
     CHECK(Count(log, "motion 1, layer 0, in ANOTHER WORLD; bone") == 1);
-    CHECK(Count(log, "turned 74; Havok") == 4 && Count(log, "turned 0; Havok") == 4 * 4 - 1);  // one is drawn unturned
+    CHECK(Count(log, "turned 74; Havok") >= 4 && Count(log, "turned 0; Havok") >= 4 * 4 - 1);  // one is drawn unturned
     CHECK(Count(log, "THEIRS, dead here 0 s, race 00013746, list 30, life 2; reference 2000.0 200.0 30.0") >= 1);
-    CHECK(Count(log, "seen and solid at most 70.0 apart ('NPC Pelvis')") > 10 && Count(log, "MINE") > 10);
+    CHECK(Count(log, "seen and solid at most 70.0 apart ('NPC Root')") > 10 && Count(log, "MINE") > 10);
     CHECK(Count(log, "A 0001A6A4 '' MINE, alive, race 00013746, list 30, life 0; reference 1000.0 200.0 30.0, 1000 from the player") == 1);
     CHECK(Count(log, "A 0001A6A5 '' THEIRS, alive") == 1);
     CHECK(Count(log, "crosshair ON IT") > 10 && Count(log, "C 0001A6A5, a corpse\n") == 1);
     CHECK(Count(log, "C 0001A6A4, a corpse THE MOD DOES NOT SEE\n") == 1);
     CHECK(Count(log, "L 0001A6A4 is in no process list any more, but its body is loaded (life 2)") == 1);
-    CHECK(Count(log, "M news about 0001A6A5, race 00013746, in 0000003C") == 1 && Count(log, "closest here: 0001A6A5, reference 0.0 off") == 1);
     if (g_failed) printf("%s\n", log.c_str());
 }
 
@@ -356,12 +363,6 @@ int main(int, char** argv) {
     CreateDirectoryW(folder.c_str(), nullptr);
     for (const wchar_t* part : {L"\\My Games", L"\\Skyrim Special Edition", L"\\SKSE"}) CreateDirectoryW((folder += part).c_str(), nullptr);
     FILE* first = mode == "measure" ? _wfsopen((folder + L"\\SameBodies.log").c_str(), L"w", _SH_DENYWR) : nullptr;
-    HMODULE api = LoadLibraryA("STRPluginMessagingAPI.dll");
-    if (!api) return printf("the pretend messaging mod is missing\n"), 2;
-    reinterpret_cast<void (*)(const void*)>(GetProcAddress(api, "Use"))(&g_api);
-    HMODULE bridge = LoadLibraryA("STRPluginMessagingBridge.dll");
-    if (!bridge) return printf("the pretend messaging bridge is missing\n"), 2;
-    reinterpret_cast<void (*)(const void*)>(GetProcAddress(bridge, "Use"))(&g_connected);
     HMODULE dll = LoadLibraryA(argv[1]);
     if (!dll) return printf("cannot load %s (%lu)\n", argv[1], GetLastError()), 2;
     Replace(dll, "shell32.dll", "SHGetKnownFolderPath", FARPROC(Documents));
@@ -377,11 +378,11 @@ int main(int, char** argv) {
     Tell(g_messaging, SKSEMessagingInterface::kMessage_DataLoaded);
     for (int i = 0; i < (together ? 100 : 8) && !g_task; i++) Sleep(50);
     if (!together) {  // the solo test profile, or a Skyrim Together that keeps its data elsewhere: hands off
-        CHECK(!g_task && g_channel.empty());
+        CHECK(!g_task);
         printf("  %d checks, %d failed without Skyrim Together 1.8.4\n", g_checks, g_failed);
         return g_failed != 0;
     }
-    CHECK(g_task && g_channel == "coop.same-bodies.1");
+    CHECK(g_task);
     if (!g_task) return 1;
     g_task->Run();  // the main menu: no player yet
 
@@ -390,9 +391,8 @@ int main(int, char** argv) {
     g_npcs = {&player, &mine, &theirs, &friend_};
     *reinterpret_cast<void**>(Address(0x031874F8)) = player.actor;
     g_handles[0] = {0x14, 0x1A6A4, 0, 0x1A6A5}, g_handles[2] = {0xFF000801, 0xDEAD, 0x1A6A5};  // empty, dangling, twice
-    for (Npc* n : g_npcs) At<void*>(n->limbs[1]->wrapper, 0) = g_offsetCalls.f;  // one part sits beside its bone
+    for (Npc* n : g_npcs) At<void*>(n->limbs[1]->wrapper, 0) = g_offsetCalls.f, n->Lie(At<float>(n->actor, 0x54));  // one part sits beside its bone
     Run(2);
-    CHECK(g_sent.empty());
     CHECK((At<void*>(crosshair, 0) != nullptr) == (mode == "measure"));
     if (mode == "measure") {
         Measure(mine, theirs, At<void*>(crosshair, 0));
@@ -402,133 +402,122 @@ int main(int, char** argv) {
         TerminateProcess(GetCurrentProcess(), g_failed != 0);
     }
 
-    // one I own dies and rolls: told once, when it rests, in game units
-    mine.Die(), mine.Speed(3)[0] = 200 * kScale, mine.Lie(1100);
-    Run(3);
-    CHECK(g_sent.empty());
-    mine.Speed(3)[0] = 0;
-    Run(2);
-    CHECK(g_sent.size() == 1);
-    Run(20);
-    CHECK(g_sent.size() == 1 && g_moved == 0);
-    std::string said = g_sent.at(0);
-    CHECK(said.size() == 28 + 5 * 24);  // the ragdoll, and nothing of the bumper
-    CHECK(said[2] == 1 && said[3] == 5);  // it rests; five parts
-    CHECK(std::fabs(At<float>(&said[0], 28 + 24 + 4) - (1110 - 25)) < 0.1f);  // where the bone is, not the part beside it
-    CHECK(At<UInt32>(&said[0], 4) == 0x1A6A4 && At<UInt32>(&said[0], 8) == 0x13746 && At<UInt32>(&said[0], 12) == 0x3C);
-    CHECK(At<float>(&said[0], 16) == 1000 && std::fabs(At<float>(&said[0], 28 + 24 * 4 + 4) - 1140) < 0.1f);
+    // one I own dies: the game itself keeps what is seen and what is solid together
+    const std::string untouched(mine.actor.bytes, sizeof(mine.actor.bytes));
+    mine.Die(), mine.Lie(1500), Run(60), mine.InWorld(false), Run(60);
+    CHECK(g_moved == 0 && g_locks == 0 && g_told == 0);
 
-    // the same news about one that is theirs: laid down exactly like that, at rest, and nothing else of it changes
-    theirs.Die(), theirs.Speed(2)[1] = 3, theirs.Speed(2)[4 + 2] = 5;  // it moves and spins
-    std::string news = said;
-    At<UInt32>(&news[0], 4) = 0x1A6A5;
-    for (int i = 0; i < 5; i++) At<float>(&news[0], 28 + 24 * i + 4) += 1500;  // from 1100 to 2600
-    theirs.limbs[2]->name = "npc pelvis";  // the game loaded another spelling first here
-    At<float>(&news[0], 16) = 2000;
+    // one of theirs: its solid part flew off and lies the other way round; it is laid where it is seen, in one piece
+    theirs.Die(), theirs.Lie(2600, true);
+    theirs.Speed(2)[1] = 0.1f, theirs.Speed(2)[4 + 2] = 5;  // it still trembles and spins
     const std::string before(theirs.actor.bytes, sizeof(theirs.actor.bytes));
-    Deliver(news);
-    Run(2);
-    CHECK(g_moved == 5 && g_locks == 1 && g_woken == 1);
-    for (int i = 0; i < 5; i++) {
-        CHECK(std::fabs(theirs.Place(i)[0] / kScale - (2600 + 10 * i)) < 0.1f && std::fabs(theirs.Place(i)[2] / kScale - 35) < 0.1f);
-        CHECK(std::fabs(theirs.Turn(i)[2] - 0.6f) < 0.001f && theirs.Speed(i)[1] == 0 && theirs.Speed(i)[4 + 2] == 0);
-    }
-    CHECK(before == std::string(theirs.actor.bytes, sizeof(theirs.actor.bytes)));
+    const float weapon = At<float>(theirs.weapon->body, 0x1A0);
+    Run(1.8);
+    CHECK(g_moved == 0);
+    Run(0.6);
+    CHECK(g_moved == 5 && g_locks == 1 && g_woken == 1 && theirs.LiesAt(2000));
+    CHECK(before == std::string(theirs.actor.bytes, sizeof(theirs.actor.bytes)) && At<float>(theirs.weapon->body, 0x1A0) == weapon);
     Run(60);
-    CHECK(g_moved == 5 && g_locks == 1 && g_sent.size() == 1);  // and it is left alone after that
+    CHECK(g_moved == 5 && g_locks == 1 && g_told == 0);  // and it is left alone after that
 
-    // a part that is fixed, in no world, or in another cell's world is neither told about nor moved
+    // while it still rolls, it is left alone for a while
+    theirs.loaded = false, Run(1), theirs.loaded = true;
+    theirs.Lie(2600), theirs.Speed(3)[0] = 200 * kScale, g_moved = 0, Run(6);
+    CHECK(g_moved == 0);
+    theirs.Speed(3)[0] = 0, Run(1);
+    CHECK(g_moved == 5 && theirs.LiesAt(2000));
+
+    // a little apart is normal
+    theirs.Lie(2025), Run(60);
+    CHECK(g_moved == 5);
+    // its middle is no further off than that, but it lies the other way round
+    theirs.loaded = false, Run(1), theirs.loaded = true;
+    theirs.Lie(1975, true), g_moved = g_locks = 0, Run(20);
+    CHECK(g_moved == 5 && g_locks == 1 && theirs.LiesAt(2000));
+
+    // seen and solid agree, but both are elsewhere: back to the reference, which is at 2000 200 30, with the turn it has
+    theirs.loaded = false, Run(1), theirs.loaded = true;
+    theirs.Lie(2400), theirs.Show(2400), g_moved = 0, Run(3);
+    CHECK(g_moved == 5 && std::fabs(theirs.Place(0)[0] / kScale - 2000) < 0.1f && std::fabs(theirs.Place(4)[0] / kScale - 2040) < 0.1f);
+    CHECK(std::fabs(theirs.Place(4)[2] / kScale - 30) < 0.1f && std::fabs(theirs.Turn(4)[2] - 0.6f) < 0.001f);
+    theirs.Show(2000), theirs.Lie(2000), Run(60);
+    CHECK(g_moved == 5);
+
+    // a part that is fixed, in no world, or in another cell's world is not moved; the others are
     struct { size_t at; UInt64 value; } odd[] = {{0x160, 5}, {0x10, 0}, {0x10, reinterpret_cast<UInt64>(g_otherWorld.bytes)}};
     for (const auto& o : odd) {
         const UInt64 was = At<UInt64>(theirs.limbs[3]->body, o.at);
         o.at == 0x160 ? void(At<UInt8>(theirs.limbs[3]->body, 0x160) = 5) : void(At<UInt64>(theirs.limbs[3]->body, o.at) = o.value);
-        theirs.Lie(2000), g_moved = 0;
-        Deliver(news), Run(1);
-        CHECK(g_moved == 4 && std::fabs(theirs.Place(3)[0] / kScale - 2030) < 0.1f && std::fabs(theirs.Place(4)[0] / kScale - 2640) < 0.1f);
+        theirs.loaded = false, Run(1), theirs.loaded = true;
+        theirs.Lie(2600), g_moved = 0, Run(3);
+        CHECK(g_moved == 4 && std::fabs(theirs.Place(3)[0] / kScale - 2630) < 0.1f && std::fabs(theirs.Place(4)[0] / kScale - 2040) < 0.1f);
         At<UInt64>(theirs.limbs[3]->body, o.at) = was;
-        Run(3);
     }
-    theirs.Lie(2600), g_moved = 5, g_woken = 1, g_locks = 1;
 
-    // news about my own bodies or about a player is not acted on, and rubbish is not read
-    At<UInt32>(&news[0], 4) = 0x1A6A4, Deliver(news);
-    friend_.Die(), At<UInt32>(&news[0], 4) = 0xFF000801, Deliver(news);
-    Deliver(""), Deliver("rubbish"), Deliver(news.substr(0, 60)), Deliver(std::string(5000, '\xFF'));
-    Run(40);
-    CHECK(g_moved == 5 && g_sent.size() == 1);
+    // its ragdoll never got into the world, though the weapon did: it is added, then laid right
+    const auto again = [&theirs] {
+        theirs.loaded = false, Run(1), theirs.loaded = true, theirs.InWorld(false), g_told = g_moved = 0;
+        for (Limb* l : theirs.limbs) At<UInt32>(l->body, 0x4C) = 0x10120008;
+        At<UInt32>(theirs.weapon->body, 0x4C) = 0x10120008, Run(3);
+        for (Limb* l : theirs.limbs) CHECK(At<UInt32>(l->body, 0x4C) == (g_told ? 0x10120020u : 0x10120008u));
+    };
+    g_works = false, again();
+    CHECK(g_told == 1 && g_moved == 0);
+    g_works = true, Run(3);
+    CHECK(g_told == 2);
+    theirs.Lie(2300), Run(8);
+    CHECK(g_told == 2 && g_moved == 5 && theirs.LiesAt(2000));
+    At<UInt32>(theirs.manager, 0x40) = 2, At<void*>(theirs.manager, 0x48) = theirs.graphs, At<UInt32>(theirs.manager, 0x50) = 2;
+    again();  // two graphs, kept elsewhere
+    CHECK(g_told == 1);
+    At<void*>(theirs.graph, 0x238) = nullptr, again();  // not set up for this cell's world, or for any
+    CHECK(g_told == 0);
+    g_noWorld = true, again(), g_noWorld = false;  // nor has the cell one
+    CHECK(g_told == 0);
+    At<void*>(theirs.graph, 0x238) = g_otherWorld, again();
+    CHECK(g_told == 0);
+    At<void*>(theirs.graph, 0x238) = g_physics, theirs.hasManager = false, again();
+    CHECK(g_told == 0);
+    theirs.hasManager = true, again();
+    CHECK(g_told == 1);
+    theirs.loaded = false, Run(1), theirs.loaded = true;  // still in the world of a cell it was in before
+    for (Limb* l : theirs.limbs) At<void*>(l->body, 0x10) = g_otherWorld;
+    g_told = 0, Run(3);
+    CHECK(g_told == 0);
+    theirs.InWorld(true);
+    for (Npc* n : g_npcs) CHECK(At<UInt32>(n->manager, 8) == 1 && At<UInt64>(n->manager, 0xA0) == 0);  // nothing kept, unlocked
 
-    // its 3D goes and comes back somewhere else: ask, get an answer
-    theirs.loaded = false;
-    Run(2);
-    theirs.loaded = true, theirs.Lie(2000);
-    Run(5);
-    CHECK(g_sent.size() == 2 && g_sent[1].size() == 28 && g_sent[1][1] == 2);
-    At<UInt32>(&news[0], 4) = 0x1A6A5, Deliver(news);
-    Run(2);
-    CHECK(std::fabs(theirs.Place(0)[0] / kScale - 2600) < 0.1f);
-
-    // asked about mine: say it again, also when nobody was connected or the messaging mod refused; no storm of tries
-    std::string ask = g_sent[1];
-    At<UInt32>(&ask[0], 4) = 0x1A6A4;
-    g_tries = 0, g_answer = 4, Deliver(ask), Run(12);
-    CHECK(g_sent.size() == 2 && g_tries == 3);
-    g_answer = 0, g_connected = false, g_tries = 0, Run(20);
-    CHECK(g_sent.size() == 2 && g_tries == 0);
-    g_connected = true, Run(5);
-    CHECK(g_sent.size() == 3 && g_sent[2].size() == said.size());
-
-    // raised from the dead it walks about: nobody moves it or tells of it until it falls again
-    mine.Lie(5000), theirs.Lie(5000);
+    // another PC's player lies there, or a corpse walks again: hands off
+    friend_.Die(), friend_.Lie(9000), g_moved = 0, Run(20);
+    CHECK(g_moved == 0);
+    theirs.Lie(5000);
     for (const UInt32 life : {4u, 2u}) {  // up already, or on the way up
-        theirs.Rise(life, life == 2), mine.Rise(life, life == 2);
-        Deliver(news), Run(35);
-        CHECK(g_moved == 10 && g_sent.size() == 3);
+        theirs.Rise(life, life == 2), Run(35);
+        CHECK(g_moved == 0);
     }
-    mine.Die(), At<UInt32>(mine.actor, 0xCC) = 0, mine.dead = false;  // the game itself says no
-    Run(3);
-    CHECK(g_sent.size() == 3);
-    At<UInt32>(mine.actor, 0xCC) = 0, mine.Die();
-    Run(2);
-    CHECK(g_sent.size() == 4);
+    At<UInt32>(theirs.actor, 0xCC) = 0, theirs.Die(), theirs.dead = false, Run(20);  // the game itself says no
+    CHECK(g_moved == 0);
+    theirs.dead = true, Run(3);
+    CHECK(g_moved == 5);
 
-    // each of the game's lists counts, also indoors, and a ragdoll may turn up a moment after the death
+    // this PC takes over: hands off from then on
+    theirs.Lie(5000), g_moved = 0, At<UInt32>(theirs.actor, 0x3AC) = 0, Run(20);
+    CHECK(g_moved == 0);
+    theirs.loaded = false;
+
+    // each of the game's lists counts, also indoors
     for (int list = 0; list < 4; list++) {
-        Npc* n = new Npc(0x2000 + list, names, 5, 4000, 0);
+        Npc* n = new Npc(0x2000 + list, names, 5, 4000, 1);
         g_npcs.push_back(n), At<void*>(n->actor, 0x60) = g_interior;
         g_handles[list].push_back(0x2000 + list);
-        Run(1);
-        for (Limb* l : n->limbs) At<void*>(l->body, 0x10) = nullptr;
-        n->Die(), Run(1);
-        CHECK(g_sent.size() == size_t(4 + list));
-        for (Limb* l : n->limbs) At<void*>(l->body, 0x10) = g_havokWorld;
-        Run(2);
-        CHECK(g_sent.size() == size_t(5 + list) && At<UInt32>(&g_sent.back()[0], 4) == 0x2000u + list);
-        CHECK(At<UInt32>(&g_sent.back()[0], 12) == 0x1234);
+        n->Die(), n->Lie(4400), g_moved = 0, Run(3);
+        CHECK(g_moved == 5 && n->LiesAt(4000));
     }
-
-    // a save is loaded in which somebody who lives now is long dead: nothing to tell
-    Npc old(0x3000, names, 5, 7000, 0);
-    g_npcs.push_back(&old), g_handles[3].push_back(0x3000);
-    Run(1);
-    Tell(g_messaging, SKSEMessagingInterface::kMessage_PreLoadGame);
-    old.Die(), Run(3);
-    CHECK(g_sent.size() == 8);
-
-    // a spawned one: the friend standing there is no body, and a living one of its kind next to it is not meant either
-    Npc wolf(0xFF000C01, names, 5, 6000, 1), pack(0xFF000C02, names, 5, 6040, 1);
-    g_npcs.push_back(&wolf), g_npcs.push_back(&pack);
-    g_handles[1].push_back(0xFF000C01), g_handles[1].push_back(0xFF000C02);
-    wolf.Die();
-    std::string spawned = news;
-    At<UInt32>(&spawned[0], 4) = 0xFF000A01, At<float>(&spawned[0], 16) = 6040;
-    g_moved = 0, Deliver(spawned), Run(2);
-    CHECK(g_moved == 0);
-    At<UInt32>(&spawned[0], 4) = 0xFF000A02, At<float>(&spawned[0], 16) = 6001;
-    Deliver(spawned), Run(1);
-    CHECK(g_moved == 5 && std::fabs(wolf.Place(0)[0] / kScale - 2600) < 0.1f);
     const std::string log = LogText(L"SameBodies.log");
-    CHECK(Count(log, "news about FF000A02: that is FF000C01 here, reference 1.0 off") == 1);
+    CHECK(Count(log, "0001A6A5 is seen but not solid: the game won't have it") == 6 && Count(log, "0001A6A5 is seen but not solid: making it so") == 3);
+    CHECK(Count(log, "00002003 is solid 400 units from where it is seen: put right") == 1);
     CHECK(Count(log, "MEASURING") == 0 && Count(log, "ERROR") == 0);
+    CHECK(untouched.substr(0, 0xC8) == std::string(mine.actor.bytes, 0xC8));
 
     for (Npc* n : g_npcs) CHECK(At<UInt32>(n->actor, 0x28) == 1);  // every reference was given back
     Tell(g_messaging, SKSEMessagingInterface::kMessage_PreLoadGame);
@@ -538,4 +527,3 @@ int main(int, char** argv) {
     fflush(stdout);
     TerminateProcess(GetCurrentProcess(), g_failed != 0);  // the DLL's thread never ends
 }
-#endif

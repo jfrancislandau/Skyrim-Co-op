@@ -1,338 +1,118 @@
-// Which dead bodies to send, ask for and move. No game code in here: plugin.cpp feeds it what the game shows and
-// tools/tests/test_body_sync.cpp plays both PCs against each other.
+// When to put a dead body right, and the arithmetic for it. No game code in here: plugin.cpp feeds it what the game
+// shows, and tools/tests/test_body_sync.cpp plays it through.
 //
-// Every dead actor has one owner, the PC Skyrim Together lets decide about it. The owner tells how the body came to
-// rest; the other PC lays its own copy down the same way. Nobody else ever moves a body, so two PCs can't argue.
+// Skyrim Together keeps a dead actor that another PC owns at that PC's place, but only the part you see. The solid part,
+// which the crosshair needs, falls by itself here, so it can end up somewhere else, or never get into the world at all.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <map>
-#include <set>
-#include <string>
-#include <vector>
 
 namespace bodies {
-
-using Id = std::uint32_t;
 
 struct Vec {
     float x = 0, y = 0, z = 0;
 };
+inline Vec operator+(const Vec& a, const Vec& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec operator-(const Vec& a, const Vec& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline float Distance(const Vec& a, const Vec& b) {
+    const Vec d = a - b;
+    return std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+}
+
 struct Quat {
     float x = 0, y = 0, z = 0, w = 1;
 };
-inline float Distance(const Vec& a, const Vec& b) {
-    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+inline Quat operator*(const Quat& a, const Quat& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
 }
-inline bool Sane(const Vec& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) &&
-                                        std::fabs(v.x) < 1e7f && std::fabs(v.y) < 1e7f && std::fabs(v.z) < 1e7f; }
+inline Quat Back(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
+inline Vec Turned(const Quat& q, const Vec& v) {
+    const Quat r = q * Quat{v.x, v.y, v.z, 0} * Back(q);
+    return {r.x, r.y, r.z};
+}
+inline Quat FromMatrix(const float m[3][3]) {
+    // the largest of the four is found first, so that nothing is divided by almost zero
+    const float w = 1 + m[0][0] + m[1][1] + m[2][2], x = 1 + m[0][0] - m[1][1] - m[2][2],
+                y = 1 - m[0][0] + m[1][1] - m[2][2], z = 1 - m[0][0] - m[1][1] + m[2][2];
+    const float most = (std::max)({w, x, y, z}), k = 0.5f / std::sqrt((std::max)(most, 1e-6f));
+    if (most == w) return {(m[2][1] - m[1][2]) * k, (m[0][2] - m[2][0]) * k, (m[1][0] - m[0][1]) * k, w * k};
+    if (most == x) return {x * k, (m[0][1] + m[1][0]) * k, (m[0][2] + m[2][0]) * k, (m[2][1] - m[1][2]) * k};
+    if (most == y) return {(m[0][1] + m[1][0]) * k, y * k, (m[1][2] + m[2][1]) * k, (m[0][2] - m[2][0]) * k};
+    return {(m[0][2] + m[2][0]) * k, (m[1][2] + m[2][1]) * k, z * k, (m[1][0] - m[0][1]) * k};
+}
 
-struct Part {  // one physics body of the ragdoll, in game units
-    std::uint32_t name = 0;  // of the bone it belongs to, hashed
+struct Seat {  // where something is and how it is turned
     Vec at;
     Quat turn;
 };
-using Pose = std::vector<Part>;
-
-// Big and small letters count as the same: the game keeps the spelling of a name that it happened to load first, so
-// "NPC L UpperArm" can be "NPC L Upperarm" on the other PC.
-inline std::uint32_t Hash(const char* text) {  // FNV-1a
-    std::uint32_t h = 2166136261u;
-    for (; *text; ++text) {
-        const unsigned char c = static_cast<unsigned char>(*text);
-        h = (h ^ (c >= 'A' && c <= 'Z' ? c + 32u : c)) * 16777619u;
-    }
-    return h;
+// The move that brings `from` to `to`, made by something else that hangs together with it.
+inline Seat Along(const Seat& from, const Seat& to, const Seat& other) {
+    const Quat turn = to.turn * Back(from.turn);
+    return {to.at + Turned(turn, other.at - from.at), turn * other.turn};
 }
 
-// Which actor a message is about. Actors placed in the world have the same id on both PCs. Spawned ones (FF......)
-// don't, but Skyrim Together keeps their reference at the owner's position, so kind and place find them.
-struct Who {
-    Id id = 0, race = 0, space = 0;  // space: the interior cell or the worldspace
-    Vec ref;
-    bool Spawned() const { return id >> 24 == 0xFF; }
+// ---------------------------------------------------------------- when to do what
+
+struct Corpse {  // a dead actor that another PC owns, as it is here now
+    Vec ref;             // where Skyrim Together keeps it
+    int parts = 0;       // of its ragdoll,
+    int solid = 0;       // and how many of them are in the world, where things can touch them
+    float apart = 0;     // between the solid middle of the body and the one you see
+    float speed = 0;     // of its fastest part, units a second
+    float worst = 0;     // like apart, for the part that is furthest off: the feet, when it lies the other way round
+    float astray = 0;    // between the middle of the body you see and its reference: where it lies for its owner
 };
 
-inline bool Good(const Part& p, const Vec& ref) {  // something a body can lie like; also false for what is no number
-    const float length = std::sqrt(p.turn.x * p.turn.x + p.turn.y * p.turn.y + p.turn.z * p.turn.z + p.turn.w * p.turn.w);
-    return Distance(p.at, ref) <= 20000 && length >= 0.9f && length <= 1.1f;
-}
-
-struct Body {  // a dead actor whose ragdoll is loaded here
-    Who who;
-    bool remote = false;  // the other PC owns it
-    float speed = 0;      // of its fastest part, units a second
-    Pose pose;
-};
-
-// How far the two poses are apart where they differ most; -1 when they are not of the same skeleton.
-inline float Apart(const Pose& a, const Pose& b) {
-    float most = -1;
-    size_t found = 0;
-    for (const Part& p : a)
-        for (const Part& q : b)
-            if (p.name == q.name) {
-                most = (std::max)(most, Distance(p.at, q.at));
-                ++found;
-                break;
-            }
-    return found * 10 >= (std::max)(a.size(), b.size()) * 6 ? most : -1;  // a severed head may be missing on one side
-}
-
-// ---------------------------------------------------------------- messages
-
-enum class Kind : std::uint8_t { Lies = 1, Ask = 2 };
-struct Message {
-    Kind kind = Kind::Ask;
-    Who who;
-    // Lies only
-    Pose pose;
-    bool rests = true;  // false: it was still moving, so this is only roughly where it is now
-};
-constexpr std::uint8_t kVersion = 1;
-constexpr size_t kMostParts = 200;
-
-inline std::string Pack(const Message& m) {
-    std::string out;
-    const size_t parts = (std::min)(m.pose.size(), kMostParts);
-    auto put = [&out](const auto& v) { out.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
-    put(kVersion), put(m.kind), put(static_cast<std::uint8_t>(m.rests)), put(static_cast<std::uint8_t>(parts));
-    put(m.who.id), put(m.who.race), put(m.who.space), put(m.who.ref);
-    for (size_t i = 0; i < parts; i++) {
-        const Part& p = m.pose[i];
-        put(p.name), put(p.at);
-        const float turn[] = {p.turn.x, p.turn.y, p.turn.z, p.turn.w};
-        for (float f : turn) put(static_cast<std::int16_t>(std::lround((std::max)(-1.f, (std::min)(1.f, f)) * 32767)));
-    }
-    return out;
-}
-
-// False for anything that was not packed like that. A single part that makes no sense is left out, not the message.
-inline bool Unpack(const void* data, size_t size, Message& m) {
-    const char* at = static_cast<const char*>(data);
-    const char* const end = at + size;
-    bool good = true;
-    auto get = [&](auto& v) {
-        if (static_cast<size_t>(end - at) < sizeof(v)) { good = false; return; }
-        std::memcpy(&v, at, sizeof(v));
-        at += sizeof(v);
-    };
-    std::uint8_t version = 0, kind = 0, rests = 0, count = 0;
-    get(version), get(kind), get(rests), get(count);
-    if (!good || version != kVersion || (kind != 1 && kind != 2) || rests > 1 || count > kMostParts) return false;
-    m.kind = static_cast<Kind>(kind);
-    m.rests = rests != 0;
-    get(m.who.id), get(m.who.race), get(m.who.space), get(m.who.ref);
-    if (!good || !Sane(m.who.ref) || (m.kind == Kind::Lies) != (count > 0)) return false;
-    m.pose.clear();
-    for (; count > 0; --count) {
-        Part p;
-        std::int16_t turn[4] = {};
-        get(p.name), get(p.at);
-        for (auto& f : turn) get(f);
-        if (!good) return false;
-        p.turn = {turn[0] / 32767.f, turn[1] / 32767.f, turn[2] / 32767.f, turn[3] / 32767.f};
-        if (!Good(p, m.who.ref)) continue;
-        const float length = std::sqrt(p.turn.x * p.turn.x + p.turn.y * p.turn.y + p.turn.z * p.turn.z + p.turn.w * p.turn.w);
-        p.turn = {p.turn.x / length, p.turn.y / length, p.turn.z / length, p.turn.w / length};
-        m.pose.push_back(p);
-    }
-    if (m.kind == Kind::Lies && m.pose.empty()) return false;
-    return at == end;
-}
-
-// ---------------------------------------------------------------- the rules
+enum class Do { Nothing, MakeSolid, PutRight, BringBack };  // to where it is seen; to its reference
 
 struct Rules {
-    double quiet = 0.7;       // seconds without movement: it has come to rest
-    double restless = 8;      // a body that never rests (water, a slope) is told as it is after this long
-    float still = 15;         // units a second; below this a part counts as not moving
-    float moved = 25;         // the owner tells again when a part came to rest this far from where it last said
-    float differs = 30;       // a copy is only touched when a part is this far off, about 40 cm
-    float drifted = 150;      // both of these for a body that is still moving: the copy drifts too, so close is enough
-    double begin = 0.5;       // seconds after a copy died here before it may be moved (the ragdoll has to exist)
-    double check = 2;         // seconds after moving a copy to look whether it stayed
-    int tries = 3;            // times a copy is laid down for one message
-    double ask[3] = {3, 5, 17};  // seconds before a copy nobody told about asks its owner, and asks again
-    double keep = 30;         // seconds a message waits for its body to die or load here
-    double keep_moving = 5;   // the same for a body that was still moving: old news is wrong news
-    double refused = 5;       // seconds before the next try when nobody could be told
-    float near_ = 64;         // a spawned actor's reference is at most this far from the owner's
-    float same = 5;           // normally it is this close; further off, it may be another one that isn't here yet
+    float moved = 5;      // a reference that moves less than this lies still
+    double still = 2;     // seconds it must lie still first: before that the body is falling for its owner too
+    float apart = 30;     // seen and solid closer than this is normal: up to 22 for a skeever that lies right
+    float worst = 60;     // and this for a single part; rests of a repair are up to 40
+    float astray = 100;   // up to 22 is normal
+    float quiet = 50;     // the solid part has come to rest, more or less
+    double patience = 8;  // seconds to wait for that
+    double pause = 2;     // after doing something; doubles each time, so nothing can go on and on
+    double longest = 64;
 };
 
-class Game {  // what the rules need from the outside
+class Corpses {
 public:
-    virtual ~Game() = default;
-    virtual bool Send(const Message&) = 0;               // false: nobody to tell
-    virtual bool Place(const Body&, const Pose&) = 0;    // lay this PC's body down like that; false: don't try again
-    virtual void Note(const Body&, const char*) = 0;     // for the log
-    // A message found its body here, whose reference is this far from the sender's; or it found none (nullptr).
-    virtual void Matched(const Message&, const Body*, float) {}
-};
+    explicit Corpses(Rules rules = {}) : rules(rules) {}
 
-class Bodies {
-public:
-    explicit Bodies(Rules rules = {}) : r(rules) {}
-
-    void Clear() { *this = Bodies(r); }
-    size_t Known() const { return known.size(); }
-
-    void Died(Id id) { died.insert(id); }  // seen alive here before: its owner tells without being asked
-
-    void Receive(const Message& m, double now) {
-        if (waiting.size() < 200) waiting.push_back({m, now + (m.rests ? r.keep : r.keep_moving)});
+    // Asked for every such corpse again and again; the answer is to be carried out at once.
+    Do Look(std::uint32_t id, const Corpse& c, double now) {
+        auto [it, fresh] = known.try_emplace(id);
+        One& one = it->second;
+        one.seen = now;
+        if (fresh || Distance(c.ref, one.ref) > rules.moved) one.ref = c.ref, one.since = now;
+        if (now - one.since < rules.still || now < one.next || c.parts == 0) return Do::Nothing;
+        const Do what = c.solid == 0 ? Do::MakeSolid : c.apart > rules.apart || c.worst > rules.worst ? Do::PutRight
+                        : c.astray > rules.astray ? Do::BringBack : Do::Nothing;
+        if (what == Do::Nothing) return what;
+        if (what != Do::MakeSolid && c.speed > rules.quiet && now - (std::max)(one.since, one.next) < rules.patience) return Do::Nothing;
+        one.pause = one.pause == 0 ? rules.pause : (std::min)(one.pause * 2, rules.longest);
+        one.next = now + one.pause;
+        return what;
     }
-
-    // Call a few times a second with every dead body that is loaded here, and with all other actors: news about one of
-    // those is not for the dead body next to it.
-    void Step(Game& game, const std::vector<Body>& dead, const std::vector<Body>& others, double now) {
-        for (auto it = known.begin(); it != known.end();)  // unloaded or gone: start over when it comes back
-            it = std::none_of(dead.begin(), dead.end(), [&](const Body& b) { return b.who.id == it->first; })
-                     ? known.erase(it) : std::next(it);
-        for (const Body& body : dead) {
-            auto [it, fresh] = known.try_emplace(body.who.id);
-            State& s = it->second;
-            if (fresh || s.remote != body.remote) {  // new here, or it changed hands
-                s = {};
-                s.since = s.rested = s.moving = now;
-                s.ask_at = now + r.ask[0];
-                s.pause = r.restless;
-                s.remote = body.remote;
-                s.told = body.pose;
-                if (died.erase(body.who.id)) s.tell = !body.remote;
-            }
-            if (body.speed > r.still) s.moving = now;
-        }
-        Read(game, dead, others, now);
-        for (const Body& body : dead) {
-            State& s = known[body.who.id];
-            body.remote ? Copy(game, body, s, now) : Own(game, body, s, now);
-        }
+    // Those that weren't asked about any more (raised, unloaded, taken over by this PC) start afresh next time.
+    void Forget(double now) {
+        for (auto it = known.begin(); it != known.end();) it = it->second.seen < now ? known.erase(it) : std::next(it);
     }
+    void Clear() { known.clear(); }
 
 private:
-    struct State {
-        bool remote = false;
-        double since = 0;         // first seen dead here
-        double moving = 0;        // last seen moving
-        // the owner's side
-        double rested = 0;        // last seen at rest
-        double pause = 0;         // between two messages about a body that keeps moving; doubles
-        bool tell = false;        // somebody should hear about it
-        Pose told;                // where it lay when last told, or when first seen
-        bool told_resting = true;
-        double told_at = -1e9;
-        // the other side
-        Id owners = 0;            // what its owner calls it, once told; only news that fits as well replaces that
-        float owners_off = 0;     // how far its reference was from the owner's then
-        int asked = 0;
-        double ask_at = 0;
-        Pose target;              // where the owner says it lies; empty when there is nothing left to do
-        bool target_rests = true;
-        int placed = 0;
-        double look = 0;
+    struct One {
+        Vec ref;
+        double since = 0, seen = 0, next = 0, pause = 0;
     };
-    struct Waiting {
-        Message m;
-        double until;
-    };
-
-    bool Tell(Game& game, const Message& m, double now) {  // a refusal holds for every body, so nobody else tries either
-        if (now < held) return false;
-        if (game.Send(m)) return true;
-        held = now + r.refused;
-        return false;
-    }
-
-    void Own(Game& game, const Body& body, State& s, double now) {
-        const bool rests = now - s.moving >= r.quiet;
-        if (rests) s.rested = now, s.pause = r.restless;
-        else if (now - s.rested < r.restless || (!s.tell && now - s.told_at < s.pause)) return;
-        // where it came to rest is always worth telling after "still moving", whatever the other copies did meanwhile
-        if (!s.tell && !(rests && !s.told_resting) && Apart(body.pose, s.told) <= (rests ? r.moved : r.drifted)) return;
-        if (!Tell(game, {Kind::Lies, body.who, body.pose, rests}, now)) return;
-        if (!rests) s.pause *= 2;
-        s.tell = false;
-        s.told = body.pose;
-        s.told_resting = rests;
-        s.told_at = now;
-    }
-
-    void Copy(Game& game, const Body& body, State& s, double now) {
-        const bool sure = s.owners && s.owners_off <= r.same;  // else it may have been told about a neighbour: ask as well
-        if (!sure && s.asked < 3 && now >= s.ask_at && Tell(game, {Kind::Ask, body.who, {}, true}, now)) {
-            ++s.asked;
-            if (s.asked < 3) s.ask_at = now + r.ask[s.asked];
-        }
-        if (s.target.empty() || now - s.since < r.begin || now < s.look) return;
-        const float off = Apart(body.pose, s.target);
-        const bool there = off >= 0 && off <= (s.target_rests ? r.differs : r.drifted);
-        if (off < 0) game.Note(body, "has other bones here than on its owner's PC; left alone");
-        else if (!there && s.placed >= r.tries) game.Note(body, "will not stay where its owner's lies; left alone");
-        if (off < 0 || there || s.placed >= r.tries) {
-            s.target.clear();
-            return;
-        }
-        ++s.placed;
-        s.look = now + r.check;
-        // one that keeps moving will be elsewhere by the next look, and that is as it should be
-        if (!game.Place(body, s.target) || !s.target_rests) s.target.clear();
-    }
-
-    void Read(Game& game, const std::vector<Body>& dead, const std::vector<Body>& others, double now) {
-        for (auto w = waiting.begin(); w != waiting.end();) {
-            const bool lies = w->m.kind == Kind::Lies;
-            float off = 0;
-            const Body* body = Find(dead, others, w->m.who, lies, off);
-            if (body) {
-                State& s = known[body->who.id];
-                if (lies) {
-                    s.owners = w->m.who.id, s.owners_off = off;
-                    s.target = w->m.pose, s.target_rests = w->m.rests, s.placed = 0, s.look = 0;
-                } else if (now - s.told_at > 3) {  // the question may have crossed the answer
-                    s.tell = true;
-                }
-            }
-            if (body || now > w->until) game.Matched(w->m, body, off);
-            w = body || now > w->until ? waiting.erase(w) : std::next(w);
-        }
-    }
-
-    // The dead body here that a message is about, or nullptr when it is not here, not dead yet or not clear.
-    const Body* Find(const std::vector<Body>& dead, const std::vector<Body>& others, const Who& who, bool remote, float& off) {
-        const Body* best = nullptr;
-        off = 0;
-        if (!who.Spawned()) {
-            for (const Body& b : dead) if (b.who.id == who.id && b.remote == remote) best = &b;
-            return best;
-        }
-        float nearest = r.near_;
-        auto fits = [&](const Body& b) {
-            return b.who.Spawned() && b.remote == remote && b.who.race == who.race && b.who.space == who.space &&
-                   Distance(b.who.ref, who.ref) < nearest;
-        };
-        for (const Body& b : dead) {
-            if (!fits(b)) continue;
-            const float d = Distance(b.who.ref, who.ref);
-            const State& s = known[b.who.id];
-            if (remote && s.owners && s.owners != who.id && d > s.owners_off + r.same) continue;  // it has its own news
-            best = &b, nearest = d;
-        }
-        for (const Body& b : others)
-            if (fits(b)) best = nullptr, nearest = Distance(b.who.ref, who.ref);  // meant for that one: wait
-        off = best ? nearest : 0;
-        return best;
-    }
-
-    Rules r;
-    std::map<Id, State> known;
-    std::set<Id> died;
-    std::vector<Waiting> waiting;
-    double held = -1e9;  // nobody could be told: no more tries before this
+    const Rules rules;
+    std::map<std::uint32_t, One> known;
 };
 
 }  // namespace bodies

@@ -138,12 +138,13 @@ Further apart than that, use these:
 
 ## Dead bodies
 
-Skyrim Together lets every PC work out for itself how a body falls, so a wolf could lie at your feet and ten steps away
-for your friend. **Same Bodies** (made for this setup) should put that right: a moment after a body has come to rest for
-the player whose game runs that enemy (usually the leader), it should be laid down in the same spot for everybody else,
-so that everybody can loot it. You may see it move once. If you drag a body yourself, only the leader's dragging shows
-for the others. This has been tested without the game only, so tell Claude about any body you can't find or loot, with
-the time: `SameBodies.log` (SKSE log folder) on both PCs shows what happened to it.
+Skyrim Together shows a body in the same spot to everybody, but the solid part of it, the one your crosshair finds,
+falls by itself on every PC. For the player whose game doesn't run that enemy (usually whoever isn't the leader) it could
+end up steps away or be missing, so the body could be seen but not looted. **Same Bodies** (made for this setup) puts the
+solid part where the body is seen, about two seconds after the body has come to rest. How arms and legs lie can still
+differ a little between the two of you. If you drag a body that the other player's game runs, it goes back to where it
+lies for them. If you can't loot a body, tell Claude the time: `SameBodies.log` (SKSE log folder) on your PC shows what
+happened to it.
 
 ## What each wish became
 

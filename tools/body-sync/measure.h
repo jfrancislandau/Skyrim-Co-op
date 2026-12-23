@@ -1,5 +1,5 @@
-// The measuring mode, for tests: with a file named SameBodies.test next to SameBodies.dll, the mod still exchanges
-// news with the other PC but moves nothing, and SameBodies.log tells what it sees. plugin.cpp includes this.
+// The measuring mode, for tests: with a file named SameBodies.test next to SameBodies.dll, the mod moves nothing, and
+// SameBodies.log tells what it sees and what it would do. plugin.cpp includes this.
 //
 //   A  an actor turned up here, alive or dead: its id (for the console), who owns it, and its reference.
 //   N  one node of a corpse with a collision object: what classes it is made of, and where the bone is seen, where the
@@ -9,7 +9,6 @@
 //      and every 2 s while the player stands near it.
 //   C  the crosshair found something else.
 //   L  a corpse with a loaded body that is in none of the game's process lists, where the mod would miss it.
-//   M  a message from another PC: what it is about and what here is closest to that.
 
 bool SwitchIsThere() {
     HMODULE self = nullptr;
@@ -81,7 +80,7 @@ struct Measuring : BSTEventSink<SKSECrosshairRefEvent> {
                     motion, layer, At<void*>(body, kWorld) ? "ANOTHER WORLD" : "NO WORLD", seen.x, seen.y, seen.z);
                 return;
             }
-            const Part part = Where(bone);
+            const Seat part = Solid(bone);
             const float* raw = &At<float>(body, kMotion + kPosition);
             const float unit = 1 / *g_havokScale;
             const Vec inside{raw[0] * unit, raw[1] * unit, raw[2] * unit};
@@ -119,7 +118,7 @@ struct Measuring : BSTEventSink<SKSECrosshairRefEvent> {
             for (const Bone& b : bones) {
                 if (!lock.Holds(b)) continue;
                 ++parts;
-                const Vec seen = At3(b.node->m_worldTransform.pos), solid = Where(b).at;
+                const Vec seen = At3(b.node->m_worldTransform.pos), solid = Solid(b).at;
                 if (parts == 1) bone = seen, body = solid, middle = b.node->m_name;
                 if (Distance(seen, solid) > apart) apart = Distance(seen, solid), worst = b.node->m_name;
                 speed = (std::max)(speed, Speed(b));
@@ -156,21 +155,5 @@ struct Measuring : BSTEventSink<SKSECrosshairRefEvent> {
             if (actor && actor->GetNiNode() && actor->IsDead(1) && Room())
                 Log("L %08X is in no process list any more, but its body is loaded (life %u)", id, LifeOf(actor));
         }
-    }
-
-    void News(const Message& m, const std::vector<Body>& dead, const std::vector<Body>& others) {
-        if (!Room()) return;
-        const Body* best = nullptr;
-        bool alive = false;
-        auto closer = [&](const Body& b) {
-            return b.who.race == m.who.race && b.remote == (m.kind == Kind::Lies) && (m.who.Spawned() || b.who.id == m.who.id) &&
-                   (!best || Distance(b.who.ref, m.who.ref) < Distance(best->who.ref, m.who.ref));
-        };
-        for (const Body& b : dead) if (closer(b)) best = &b;
-        for (const Body& b : others) if (closer(b)) best = &b, alive = true;
-        Log("M %s about %08X, race %08X, in %08X, reference %.1f %.1f %.1f, %u parts%s; closest here: %08X%s, reference %.1f off",
-            m.kind == Kind::Lies ? "news" : "question", m.who.id, m.who.race, m.who.space, m.who.ref.x, m.who.ref.y, m.who.ref.z,
-            UInt32(m.pose.size()), m.rests ? "" : ", still moving", best ? best->who.id : 0, alive ? " (not dead here)" : "",
-            best ? Distance(best->who.ref, m.who.ref) : -1.f);
     }
 } g_measuring;

@@ -3821,7 +3821,7 @@
     },
     {
       "id": "same-bodies",
-      "name": "Same Bodies (generated: dead bodies lie in the same place for every player)",
+      "name": "Same Bodies (generated: every player can loot every body where they see it)",
       "nexus_mod_id": null,
       "url": "https://github.com/jfrancislandau/Skyrim-Co-op",
       "file_hint": "Built by tools/body_sync.py from tools/body-sync against SKSE's source.",
@@ -3836,8 +3836,7 @@
       ],
       "requires": [
         "skse",
-        "skyrim-together-reborn",
-        "strpm"
+        "skyrim-together-reborn"
       ],
       "optional_requires": [],
       "conflicts": [],
@@ -3846,7 +3845,7 @@
       "load_after": [],
       "coop": {
         "verdict": "works_with_caveats",
-        "notes": "Skyrim Together never syncs a ragdoll: each PC lets the body fall by itself. The PC that owns the actor sends how its body came to rest, through STR Plugin Messaging API, and the other PCs lay their copy down the same way. Moves only the ragdoll of dead actors another PC owns; references, inventories and saves are not touched. Offline tests only so far: that this is what makes bodies unlootable is likely, not proven, and nothing has been tested in the game or with two players yet.",
+        "notes": "Skyrim Together shows a corpse where its owner has it, but its ragdoll, the solid part that the crosshair finds, falls by itself on every PC: it ends up elsewhere, or never gets into the physics world. On the PCs that don't own the actor, this puts the ragdoll into the world and to where the body is seen. It sends nothing; references, inventories and saves are not touched. Tested in the game with two clients on one PC, not yet with two PCs.",
         "source": "https://github.com/tiltedphoques/TiltedEvolution/issues/721"
       },
       "must_match_between_players": true,
