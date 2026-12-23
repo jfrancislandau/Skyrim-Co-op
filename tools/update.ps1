@@ -564,6 +564,7 @@ function Ensure-Prerequisites {
             $links = @()
             if ($manual | Where-Object { $_.name -eq 'Steam' }) { $links += @{ label = 'Get Steam'; url = 'https://store.steampowered.com/about/' } }
             if ($manual | Where-Object { $_.name -eq 'Skyrim Special Edition (Steam)' }) { $links += @{ label = 'Install Skyrim in Steam'; url = 'steam://install/489830' } }
+            if ($s.directx_setup) { $links += @{ label = 'Install DirectX files'; url = [string]$s.directx_setup } }
             $id = New-Question 'person' @{ text = 'These need you: setup cannot do them by itself.'; links = $links
                                            items = @($manual | ForEach-Object { "$($_.name): $($_.detail)" }) }
             if ([string](Wait-Answer $id).answer -eq 'stop') { Finish 2 'Stopped for now. When that is done, run it again: it continues where it stopped.' }

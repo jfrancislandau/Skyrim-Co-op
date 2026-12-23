@@ -37,7 +37,8 @@ server doesn't matter for this.
 ## Every session
 
 Nothing extra to do: **Play** in the Skyrim Co-op window starts all of it, on both PCs.
-- Ollama, if this PC has the voices set up. Mantella.exe starts with the game.
+- Ollama, if this PC has the voices set up. Mantella.exe starts with the game, and the
+  Skyrim Co-op window closes it after the game, once the NPC's memories are saved.
 - The voice relay (`tools\mantella_mirror.py`), in its own window: `host` on the PC that
   runs the server, where it waits on TCP 10579, and `join` on the other PC, where it
   connects with the address and password from the invite. Either can start first; it
@@ -77,10 +78,13 @@ of the relay: with an older one on either side, only the lines from the PC that 
 - A player without the setup asks the other one over Discord. Mantella
   listens only to the microphone of the PC it runs on, and each PC's NPCs remember
   only the conversations held there.
-- The mic is **always on** during a conversation (no push-to-talk, by choice).
-  The NPC hears everything you say, chat with the other player included, and
-  answers it. That is why some replies seem off-topic. To talk privately, end
-  the conversation first.
+- **Conversations work only near the NPC**, and walking away ends them: see
+  [How close you must be](#how-close-you-must-be).
+- The mic is **on during a conversation** (no push-to-talk, by choice) and off
+  otherwise. The NPC hears everything you say, chat with the other player included. It
+  stays silent when the words are clearly about your world, see
+  [What an NPC answers](#what-an-npc-answers). To talk privately, walk away or end the
+  conversation first.
 - It only syncs for NPCs **your client owns**: normally the player who enters an
   area first. If the other player hears nothing for one NPC, both leave, and the
   one who wants to talk goes back in first.
@@ -88,25 +92,137 @@ of the relay: with an older one on either side, only the lines from the PC that 
   NPCs around (`MoveTo`, `Follow`, `TravelTo`...). They desync in co-op. Still on:
   Attack, Barter, Flee, Stand Down, End Conversation.
 
+## How close you must be
+
+| | Distance |
+|---|---|
+| Start a conversation, or add someone to it | within **8 m** |
+| Keep talking | up to **12 m**, so a few steps back don't cut it off |
+| Out of range for 4 seconds, through a door, or fast travel | it **ends by itself** |
+
+- You see *"You walked away from the conversation."*, then *"Conversation ended."* It ends
+  the same way as with Mantella's End spell: the NPC keeps the memory of what was said.
+- In a **group**, only those who are too far away leave. The others go on.
+- Starting from too far shows *"... is too far away to talk to."*, and nobody else nearby
+  answers instead.
+- **The mic closes when the conversation ends.** What you say after that reaches no NPC, and
+  nothing you said while walking off turns up in the next conversation.
+- **It also closes when the game is gone.** If the game closes or crashes, the conversation
+  ends within a second, and the NPC still remembers it. If you load a save from before the
+  conversation, the mic closes within about a minute, or at once when you talk to somebody.
+- After a conversation Mantella writes down what the NPC remembers, which takes some seconds.
+  Cast the spell on somebody in that time and you see *"One moment: the last conversation is
+  still being saved."* Yours then starts by itself.
+- **Take your time to answer.** Each half minute of silence the game tells Mantella again
+  what is around you. The NPC still hears what happened meanwhile, not only who walked past.
+- To change the distance: in the game's Mod Configuration menu, **Mantella > General >
+  Trigger Distance**. That is the start distance in meters, and a conversation lasts until one
+  and a half times as far. Mantella's own default of 20 means 8 here, so for 20 m choose 19
+  or 21.
+- **The other player** hears and reads an NPC's Mantella lines as any other NPC speech, only
+  near that NPC. Skyrim Together sends them only to players in the same interior, or within
+  about two map cells outdoors. Then the game's own limits apply: subtitles up to about 18 m,
+  and the voice fades with distance and is silent at about 42 m. Subtitles outside the
+  dialogue menu also need **General Subtitles** on in the game's settings.
+
+How it works: Mantella has no setting for this and never looks at the distance once a
+conversation runs. The **Co-op Mantella Range** mod (`tools\mantella_range.py`) looks once a
+second, and the Mantella spell goes through it first. Mantella.exe also gets a small fix
+(`modlist\patches\mantella`): it used to finish waiting for your words before it handled
+"end the conversation", and it never closed the mic.
+Mantella's window says `Co-op fix on: proximity` when it starts.
+
+Mantella.exe keeps running when the game closes, and the next game would use it again as it
+is, without what an update changed. So **Play** closes one that is left over, and so does the
+Skyrim Co-op window after the game (`mantella_mirror.py backend`, log in
+`.work\after-game.log`). If the NPC's memories are still being saved, Play waits for that, up to
+2 minutes, and the window says so. If Mantella never gets done, it is closed all the same, and
+the log says that the NPC may not remember that conversation.
+
+## What an NPC answers
+
+- **One or two short sentences**, about five seconds. Before December 2026 it was about
+  16 seconds, and 4 in 10 sentences were never heard, because you talked on.
+- **Nothing, when you talk to the other player about your world:** games, screens,
+  Discord, phones, work. The NPC also forgets those words, so they don't turn up later.
+  Talk that could be from Skyrim ("my wife is calling me for dinner") still gets an answer.
+- **A word or two** ("Go on.") to an "uh" or half a sentence.
+- **No attack over an insult.** An NPC attacks only when you hit it or plainly threaten its
+  life. One guard who attacks turns the whole town on you.
+- NPCs know the nine holds, the war and where the Greybeards live, and say so when they
+  don't know something. They still get small things wrong, such as who is related to whom.
+- Before the dragon comes, people in **Helgen** don't know about it. Mantella's own life
+  stories had them mourn the dead on your first morning.
+- Leaving works by walking away or with "goodbye". Any sentence with "bye" in it ends the
+  conversation, also one meant for the other player.
+
 ## Settings (a PC with the voices set up)
 
 `python -I tools\mantella_mirror.py setup-host` wrote these values into
 `Documents\My Games\Mantella\config.ini`. Re-run it any time to put them back.
+When an update changes one of them, **Play** brings it to this PC. A setting you changed
+yourself stays.
 `python -I tools\mantella_mirror.py check` checks everything.
+
+**To undo the last update of the settings:** close the game and Mantella. In
+`Documents\My Games\Mantella`, copy `config.ini.before-update` over `config.ini` and delete
+`data\Skyrim\character_overrides\coop_helgen.json`. The next **Play** leaves it that way and gives
+the model the memory size that this file asks for (8K before December 2026). If a later update changes
+a prompt, that prompt comes back. `setup-host` brings all of the project's values back.
+`config.ini.before-coop` is the file from before the first `setup-host`, if there was one.
 
 | Setting | Value | Why |
 |---|---|---|
 | LLM service | `http://127.0.0.1:11434/v1` (Ollama) | runs on this PC's graphics card, no API key, no cost |
-| Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with an 8K context: 5.4 GB VRAM. With Ollama's default 256K context it took 14.6 GB |
+| Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with a 16K context: 6.1 GB VRAM (8K: 5.8 GB). With 8K, two people with long life stories lose their memories. With Ollama's default 256K context it took 14.6 GB |
 | `llm_params` | `reasoning_effort: none` | with "thinking" on, it took 48 s and returned nothing. Off: first word in 0.1 s |
+| | `temperature: 0.4`, `presence_penalty: 0.5` | the model's own values (1 and 1.5) make it wander off and invent more |
+| | `stop` | ends the answer when its first note says that the words were not for the NPC |
+| Prompts | the project's own | what an NPC is told: see the comments at `PROMPT_SINGLE` in `tools\mantella_mirror.py` |
+| Max sentences per reply | 8, and 10 in a group | only a limit for runaways: the prompt keeps answers short. Mantella also counts the hidden note, which repeats your words, so with 4 an NPC said nothing after you spoke three sentences in one go |
+| Speech indicators | empty | with Mantella's default, an NPC who quotes you says only the quoted words |
+| Character file | `coop_helgen.json` | Helgen's people before the dragon, in `Documents\My Games\Mantella\data\Skyrim\character_overrides` |
 | **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the other player never hears it |
-| Lip sync | Lazy | no lip file for the first sentence of each reply (saves ~0.3 s). Set *Enabled* for lip sync on every line |
+| Lip sync | Enabled | a lip file for every line. *Lazy* saves 0.2 to 0.3 s, but makes none for the first sentence, which is half of a short answer |
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
-can change anything except Fast Response Mode. A bigger model gives better
-lore (it once called Maramal "the steward"). Ollama already has `qwen3:14b`
-(about 10 GB), which still fits next to the game's ~7 GB. Measure it first.
+can change anything except Fast Response Mode. Don't write a `%` into a prompt there: Mantella
+saves it in a way that stops it from starting again. `qwen3:14b` was measured on 2026-12-23
+and is not better: 88% of answers without a fault against 90 to 93%, with about twice
+the graphics memory, and it repeats itself more.
+
+Mantella.exe also gets two small fixes from the project (in `modlist\patches\mantella\coop_mantella`).
+Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when it starts.
+- `chatter.py`: words that an NPC ignored are left out of the talk and of its memories. What
+  happened in the game meanwhile, such as a fight or nightfall, still reaches the NPC with your
+  next words. Only what is said aloud counts for the longest answer, and the model is asked again
+  when it gives its note but no answer.
+- `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
+  spoke until Mantella was started again.
+
+### Trying out a change
+
+In the host's project, `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
+jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
+the same rules, so two settings can be compared:
+```powershell
+python -I tools\npc_playtest.py run mine --quick                    # about a minute; asks the model directly, without Mantella
+python -I tools\npc_playtest.py run before --quick --settings old   # the settings until 2026-12-23
+python -I tools\npc_playtest.py score before mine
+python -I tools\npc_playtest.py show mine --faults
+python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
+python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
+python -I tools\npc_playtest.py run more --quick --only talkers       # players who say several sentences in one go
+```
+The rules only find faults: no answer, chatter answered, an attack for no reason, out of role, too
+long. An NPC that ignores chatter and says "Aye." to everything else gets 65%. So read the talks too (`show`).
+
+Without `--quick` it starts private copies of Mantella.exe (own port, settings and memories;
+your own are not touched, no sound, no microphone) and stops them when Skyrim starts. For honest
+answer times add `--copies 1 --lips`. It says which of the project's fixes Mantella.exe runs with, and
+stops if one is missing (`--no-fixes` runs it without them). `--settings FILE.json` tries other settings, and
+`log --day 2026-12-22` counts what went wrong in a real session, without showing what was said.
 
 ## Networking
 
@@ -150,6 +266,16 @@ inside Mantella's voice folder.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.
+- **The NPC stops for 5 seconds in the middle of a talk**, and Mantella's log says `Synthesis timed
+  out ... Restarting Piper` or `Voice model loading timed out`: fixed since 2026-12-23. Mantella didn't read what Piper,
+  the voice program, writes: after about 16 lines Piper stood still until Mantella restarted it, and without
+  those restarts a voice change after about 130 lines would have hung too. A small fix inside Mantella.exe
+  (`modlist\patches\mantella\coop_mantella\voice.py`) reads it. Mantella's window says `Co-op fix on: voice` once it has
+  started; `NOT on` means that a Mantella update changed that part. A line that takes over 5 seconds
+  because the PC is very busy still gives the first message, but not every 16 lines. The same fix makes
+  Mantella wait until Piper has closed a line's sound file. Without that, now and then a line was lost, and if it
+  was the last one of a reply, the NPC never answered again. To undo the fix, remove its line from
+  the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
 - **"Failed to connect to localhost port 4999" in the game:** Mantella.exe isn't running
@@ -177,6 +303,11 @@ inside Mantella's voice folder.
   speakers matched Mantella's `.wav` files, and the host heard her. Mantella
   writes its voice files straight into `MO2\mods\Mantella` (config.ini's
   `skyrim_mod_folder`), not `overwrite`.
+- **The voice fix, tested without the game (2026-12-23)**, in private copies of the real Mantella.exe:
+  the 198 lines of a real session, then a voice change. As it was: a restart every 13 to 16 lines. With the fix: none, and
+  the voice change took 0.7 s. With the walk-away fix also on, a typed conversation with two NPCs had no time-outs,
+  the right voice for each, and lip files. Sound files that were kept open on purpose: as it was, every one of those
+  lines was lost; with the fix, none.
 - **Voice loudness step, tested without the game (2026-12-10):** 16 Mantella
   lines went from a median of -18.1 to -13.2 LUFS (+3.1 to +6.5 LU on ffmpeg's
   EBU R128 meter). The highest true peak was -0.4 dBTP, where Piper's own
@@ -184,6 +315,31 @@ inside Mantella's voice folder.
   showed the friend gets the same louder file. A line the game already holds
   open stays as written on the host, and the friend still gets the louder
   copy. Not heard in game yet.
+- **Conversations only near the NPC (2026-12-23):**
+  - Tested without the game: the scripts in a pretend game (start distance, a few
+    steps back, walking away, another place, a group, a refused cast with somebody
+    else near, a cast while the last conversation is being saved, what happens around
+    you while you are silent), and the fix to
+    Mantella.exe against stand-ins for its parts.
+  - Tested with the real Mantella.exe, on separate copies, with typed words instead
+    of the mic: the fix loads, a conversation ends at once also while the NPC is
+    talking, a second "end" is ignored, the NPC's memory is saved once, the next
+    conversation works, and a game that crashes while the NPC thinks ends the
+    conversation with its memory saved.
+  - The same with a pretend microphone that plays a recorded sentence (the real one is
+    blocked in the test). While the NPC waits for your words: "end" is answered in
+    about 3 seconds, memory included, and the mic closes. It also closes when the game
+    is gone, and a new conversation starts at once and hears you. The Mantella without
+    the fix showed the old faults in the same test.
+  - Tested with stand-in programs: closing a leftover Mantella.exe, but not a
+    separate copy of it, and not while a game runs.
+  - Not tested yet: all of it in the game, with a real microphone.
+- **The Mantella spell and the other player** (read in Skyrim Together's source, not
+  seen in the game): Skyrim Together repeats a player's spell on the other PC, and
+  Mantella's own script would start a conversation there too. If both PCs run the voices,
+  a second Mantella would answer. The spell now counts only on the PC of the player who
+  casts it. The same goes for Mantella's *End Conversation* and *Remove NPC* spells, which
+  could have ended the other player's own conversation.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);

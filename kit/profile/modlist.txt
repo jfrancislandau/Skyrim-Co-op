@@ -5,8 +5,11 @@
 +xLODGen Output
 +SkyUI System Menu Order
 +Spell Hotkeys
++Co-op Quest View
++Same Bodies
 +STR Behavior Configs
 +Loot Patches
++Co-op Mantella Range
 +Co-op Friend Compass
 +Co-op Conflict Resolution
 +BodySlide Output

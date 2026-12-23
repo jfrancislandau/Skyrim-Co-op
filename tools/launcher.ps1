@@ -46,6 +46,9 @@ Runs under Windows PowerShell 5.1; keep this file ASCII-only (5.1 reads files wi
 #>
 param([string]$Snapshot, [string]$TestGameExe)
 $ErrorActionPreference = 'Stop'
+# Claude's shell sets this, and a launcher opened from there hands it on to the game and Mantella.exe. cmd then no longer
+# finds FaceFXWrapper.exe in its own folder, so every AI line comes without its lip file (2026-12-22).
+Remove-Item -LiteralPath Env:\NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
 $Root = Split-Path -Parent $PSScriptRoot
 $Work = Join-Path $Root '.work'
 $LauncherPath = $PSCommandPath
@@ -169,7 +172,7 @@ function Get-Python {
     return 'python'
 }
 
-$ui = @{ job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null
+$ui = @{ job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null; preparing = $false
     available = $false; matches = $false; installed = $false; keepNote = $false; inTick = $false; tick = 0
     tray = $false; gameSeen = $false; gameStart = $null; launchedAt = $null; gameGone = 0; exiting = $false
     hosting = $false; trayText = $null; trayLevel = $null; seen = $null; relayRun = 0; availSeen = $null; balloon = $null; balloonZip = $null; promoteTries = 0 }
@@ -439,10 +442,11 @@ function Show-SourceCheck {
 
 function Update-Buttons {
     $game = (Get-Game).Count -gt 0
-    $busy = [bool]$ui.proc -or [bool]$ui.job
+    $busy = [bool]$ui.proc -or [bool]$ui.job -or $ui.preparing
     $launching = -not $game -and (Test-Launching)
     if ($game) { $btnPlay.Text = 'Skyrim is running' }
     elseif ($launching) { $btnPlay.Text = 'Starting Skyrim ...' }
+    elseif ($ui.preparing) { $btnPlay.Text = 'Getting ready ...' }
     elseif ($ui.job) { $btnPlay.Text = 'Starting the server ...' }
     else { $btnPlay.Text = 'Play' }
     $free = -not $busy -and -not $game -and -not $launching
@@ -486,11 +490,13 @@ function Close-Helpers {
         Write-AfterLog ('before Play: ' + ($out + $err.Result).Trim())
     } catch { Write-AfterLog "before Play: close-helpers failed: $($_.Exception.Message)" }
 }
-# Skyrim closed: close the helpers, then move its per-player files out of overwrite, in the background
+# Skyrim closed: close the helpers, then move its per-player files out of overwrite, in the background. Then close
+# Mantella.exe, once it has written what the NPCs remember: it outlives the game and would go on listening.
 function Start-AfterGame {
     try {
-        Write-AfterLog 'Skyrim closed: tidy-overwrite --close-helpers'
-        $cmdLine = '/d /s /c ""{0}" -I -X utf8 "{1}" {2} >> "{3}" 2>&1"' -f (Get-Python), $Skymod, (@(Get-SkymodArgs @('tidy-overwrite', '--close-helpers')) -join ' '), $AfterLog
+        Write-AfterLog 'Skyrim closed: tidy-overwrite --close-helpers, then backend --after-game'
+        $cmdLine = '/d /s /c ""{0}" -I -X utf8 "{1}" {2} >> "{3}" 2>&1 & "{0}" -I -X utf8 "{4}" {5} --log "{3}""' -f (Get-Python), $Skymod,
+            (@(Get-SkymodArgs @('tidy-overwrite', '--close-helpers')) -join ' '), $AfterLog, $Mirror, (@(Get-SkymodArgs @('backend', '--after-game')) -join ' ')
         $null = Start-Process -FilePath $env:ComSpec -ArgumentList $cmdLine -WindowStyle Hidden -WorkingDirectory $Root -PassThru
     } catch { Write-AfterLog "tidy-overwrite could not start: $($_.Exception.Message)" }
 }
@@ -559,8 +565,9 @@ function Restart-Launcher {
 
 $btnUpdate.Add_Click({ Start-Update })
 
-# Before Play: Mantella.exe in place where the voices are set up (hidden elsewhere: it can't work there, and an update
-# that reinstalls Mantella brings it back), then the voice relay for this session. One that faces the wrong way, or
+# Before Play: a Mantella.exe left from an earlier game is closed (it would run without what an update changed), and
+# Mantella.exe is in place where the voices are set up (hidden elsewhere: it can't work there, and an update that
+# reinstalls Mantella brings it back). Then the voice relay for this session. One that faces the wrong way, or
 # runs an older mantella_mirror.py, is replaced. None of this may stop Play. Returns what the person should know, or nothing.
 function Initialize-Voice([string]$Mode) {
     if ($TestGameExe) { Write-AfterLog 'test: Mantella.exe and the voice relay left alone (-TestGameExe)'; return }
@@ -571,9 +578,22 @@ function Initialize-Voice([string]$Mode) {
         $si.RedirectStandardError = $true
         $p = [System.Diagnostics.Process]::Start($si)
         $err = $p.StandardError.ReadToEndAsync()
-        $out = $p.StandardOutput.ReadToEnd()
-        [void]$p.WaitForExit(30000)
-        Write-AfterLog ('before Play: ' + ($out + $err.Result).Trim())
+        $out = $p.StandardOutput.ReadToEndAsync()
+        # Usually well under a second. Longer only when an earlier game's Mantella.exe hasn't saved its last conversation yet:
+        # then say so and keep the window alive, but let nobody click in it.
+        if (-not $p.WaitForExit(2000)) {
+            try {
+                $ui.preparing = $true
+                $form.Enabled = $false
+                Update-Buttons
+                do {
+                    $lblNote.Text = 'Finishing your last conversation with an NPC first (up to 2 minutes) ...'
+                    [System.Windows.Forms.Application]::DoEvents()
+                } until ($p.WaitForExit(100))
+            } finally { $ui.preparing = $false; $form.Enabled = $true }
+        }
+        $p.WaitForExit()
+        Write-AfterLog ('before Play: ' + ($out.Result + $err.Result).Trim())
         if ($p.ExitCode -ne 0) { $warn = 'Mantella.exe is not ready on this PC (see .work\after-game.log).' }
     } catch {
         Write-AfterLog "before Play: the Mantella.exe step failed: $($_.Exception.Message)"
@@ -602,8 +622,31 @@ function Start-Relay([string]$Mode) {
     Start-Process -FilePath (Get-Python) -WorkingDirectory $Root -ArgumentList @('-I', "`"$Mirror`"", $Mode)
 }
 
+# Mod Organizer shows the game its plugin list and settings in these two folders, but only in folders that exist. Skyrim
+# makes them when it starts, so where it has never run, the first start would have no mods.
+function Initialize-GameFolders([string]$AppData, [string]$Documents) {
+    foreach ($d in (Join-Path $AppData 'Skyrim Special Edition'), (Join-Path $Documents 'My Games\Skyrim Special Edition')) {
+        if (-not (Test-Path -LiteralPath $d)) { [void][IO.Directory]::CreateDirectory($d) }
+    }
+}
+
+# Skyrim Together keeps the path of SkyrimSE.exe here. Without one its first start asks for it (and suggests the Steam
+# copy, which is another version); one from an earlier install it would use without a word.
+$GamePathKey = 'HKCU:\Software\TiltedPhoques\TiltedEvolution\Skyrim Special Edition'
+function Set-GamePath([string]$Key, [string]$Exe) {
+    if (-not (Test-Path -LiteralPath $Exe)) { return }
+    $want = [ordered]@{ TitlePath = (Split-Path -Parent $Exe); TitleExe = $Exe }
+    if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+    $now = Get-ItemProperty -LiteralPath $Key
+    foreach ($name in $want.Keys) {
+        if ([string]$now.$name -ne $want[$name]) { Set-ItemProperty -LiteralPath $Key -Name $name -Value $want[$name] }
+    }
+}
+
 function Start-Game([string]$Mode) {
     if ((Get-Game).Count -gt 0) { return }
+    $lblNote.Text = 'Getting ready ...'
+    $lblNote.Refresh()
     Close-Helpers
     $voiceWarn = Initialize-Voice $Mode
     try {
@@ -614,6 +657,10 @@ function Start-Game([string]$Mode) {
         Write-AfterLog 'test: Mod Organizer not started (-TestGameExe)'
         $lblNote.Text = 'Test: Mod Organizer is not started; start the stand-in game.'
     } else {
+        try { Initialize-GameFolders ([Environment]::GetFolderPath('LocalApplicationData')) ([Environment]::GetFolderPath('MyDocuments')) }
+        catch { Write-AfterLog "before Play: could not make the game's folders: $($_.Exception.Message)" }
+        try { Set-GamePath $GamePathKey $SkyrimExe }
+        catch { Write-AfterLog "before Play: could not tell Skyrim Together where the game is: $($_.Exception.Message)" }
         Start-Process -FilePath $Mo2 -WorkingDirectory (Split-Path -Parent $Mo2) -ArgumentList @('-p', 'Coop', '"moshortcut://:Skyrim Together Reborn"')
         $lblNote.Text = 'Starting Skyrim Together through Mod Organizer ...'
         if ($voiceWarn) { $lblNote.Text = $voiceWarn }

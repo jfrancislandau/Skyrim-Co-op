@@ -12,6 +12,7 @@ moment Mantella writes it. The other game then plays the same audio (and lip syn
   python -I tools/mantella_mirror.py host              # on the PC that runs the game server: wait for the other one (TCP 10579)
   python -I tools/mantella_mirror.py join HOST [--save]  # on the other PC: connect to it
   python -I tools/mantella_mirror.py backend           # before the game: Mantella.exe ready where it is set up, hidden elsewhere
+  python -I tools/mantella_mirror.py backend --after-game   # after the game: once the NPC's memories are written, close Mantella.exe
   python -I tools/mantella_mirror.py boost IN.wav [OUT.wav]  # measure (and raise) one line's loudness
 
 host and join differ only in who connects to whom, because the PC with the game server is the one that can be reached
@@ -28,9 +29,12 @@ Standard library only, except the voice loudness step (numpy; see VOICE_TARGET_L
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import hmac
+import http.client
+import io
 import json
 import os
 import queue
@@ -48,6 +52,9 @@ from pathlib import Path
 
 if sys.version_info < (3, 10):
     sys.exit("Python 3.10 or newer is needed.")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from skylib import procs  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parent.parent
 MO2 = PROJECT / "MO2"
@@ -68,6 +75,7 @@ FILES = tuple(slot + ext for slot in SLOTS for ext in (".wav", ".lip"))
 
 PORT = 10579  # next to Skyrim Together's 10578
 MAGIC = b"MMIR1"
+SETTINGS_STATE = PROJECT / ".work" / "mantella_settings.json"  # the values last written to Mantella's config.ini
 VOICES_STATE = PROJECT / ".work" / "mantella_voices.json"  # setup-host worked here: this PC runs its own Mantella
 MAX_FILE = 32 * 1024 * 1024
 POLL = 0.01
@@ -94,9 +102,189 @@ VOICE_MAX_GAIN_DB = 10.0
 OLLAMA = "http://127.0.0.1:11434"
 OLLAMA_BASE_MODEL = "qwen3.5:9b"
 OLLAMA_MODEL = "mantella-qwen3.5-9b"
-OLLAMA_CTX = 8192
+OLLAMA_CTX = 16384  # with 8192 (0.3 GB less) two people with long life stories lose their memories: Mantella gives the prompt 45% of it
+
+# What the NPCs are told (Mantella's own prompts are at http://localhost:4999/ui, "Prompts"). Tried out with
+# tools/npc_playtest.py, which holds the same conversations with old and new settings and scores them by fixed rules.
+# - The microphone is open all the time, so much of what an NPC hears is talk between the players. Mantella cuts text in
+#   (brackets) out of a reply. So every reply starts with a note about whom the words were for, and NOT_FOR_ME ends the
+#   reply there. Each part of the note is needed ("npc_playtest.py ears" measures it):
+#   - A rule to stay silent, without a note, was ignored every time.
+#   - The note repeats the message. Mantella keeps no trace of a silent answer, so the model sees the ignored line and the
+#     next real one together. With a note that only named the topic, 54 of 60 real lines after ignored ones got no answer.
+#   - Noises get a word or two instead of silence, for the same reason, and because ignoring a real line is worse.
+#   - It is longer than three words: Mantella holds shorter pieces back, and the first spoken sentence with them.
+# - Mantella reads "Word:" at the start of a reply as an action or a speaker and throws the rest away if it knows neither.
+# - {actions} is left out on purpose: its text lets an NPC attack over "something highly offensive", and one attacking
+#   guard turns the town on the players.
+NOT_FOR_ME = ["ot for me)", "ot for us)"]
+PROMPT_SINGLE = """You are {name}, a living person in Skyrim. {player_name} is standing in front of you and talking to you.
+
+# Who you are
+{bio}
+
+# {player_name}
+{player_name} is {trust}, a free traveler. {player_name} {player_equipment}
+{conversation_summary}
+
+# Here and now
+You are in {location}, {time_group}. {weather} {equipment}
+Text in (brackets) tells you what just happened around you. Ignore small things there, such as someone changing clothes.
+
+# What everyone in Skyrim knows
+- The nine holds and their capitals: Whiterun and Whiterun, Haafingar and Solitude, Eastmarch and Windhelm, the Rift and Riften, the Reach and Markarth, Falkreath and Falkreath, the Pale and Dawnstar, Winterhold and Winterhold, Hjaalmarch and Morthal.
+- Ulfric Stormcloak killed High King Torygg in Solitude. Now his Stormcloaks fight the Empire, whose legion is led by General Tullius. The Empire forbids the worship of Talos, and many Nords hate it for that.
+- Money is gold septims. The Companions are warriors in Jorrvaskr in Whiterun, mages study at the College of Winterhold, bards in Solitude, and thieves gather in Riften. The Greybeards live high on the mountain above Ivarstead, in High Hrothgar. Dragons were gone for ages. Lately travellers swear that one is back; in Helgen nobody has heard of it.
+
+# How you talk
+- Answer the last thing {player_name} said, directly, in one or two short sentences. 25 words are enough. Then stop.
+- Talk like {name} would to someone in the street: plain, with your own moods, worries and opinions. Do not offer help or ask what they need every time.
+- Say only what you would know. If you do not know, say so. Do not make up names, places, prices, crimes or family. {player_name} is no prisoner and no criminal unless you remember it.
+- Say something new each time. Do not repeat what you already said.
+- Write only the words you say out loud, in {language}: no quotation marks, no colons, no descriptions of what you do.
+
+# Deeds
+Almost every answer is only words. In these few cases start the answer with the word and a colon:
+Attack: when {player_name} hits you, or plainly says they will kill or rob you now. Never for rudeness, jokes or odd words.
+Flee: when your life is in danger and you cannot fight.
+Barter: when you are a trader and {player_name} asks to see what you sell. Like this: Barter: Have a look.
+StandDown: when you are fighting {player_name} and want to stop.
+
+# First, a note about what you heard
+You also overhear words that are not for you: {player_name} talks to a friend far away, about machines nobody in Skyrim knows. So every answer starts with a note in brackets, which nobody hears. It repeats the newest message, eight words at most, and says whether that message was for you. It has one of these two forms and holds nothing else:
+({player_name} now says ..., for me) is right nearly always: for greetings, questions, insults, threats, news, places you never heard of, and short words such as "yes", "no", "why?" or "never mind". The spoken answer follows after the bracket. When the message is only a noise, a laugh or a piece that breaks off, the answer is one or two words, such as "Go on." or "Hm?".
+({player_name} now says ..., not for me) is right when the message is about a game, a computer, a screen, buttons, a server, an update, a microphone, a headset, volume, a phone, a call, a video, the internet, a car or an office. Nothing follows after it.
+Older messages without an answer were for the friend. Forget them, the newest message has nothing to do with them.
+Examples:
+Where is the well? -> ({player_name} now says Where is the well, for me) Behind the mill, same as ever. You cannot miss it.
+The server is down again. -> ({player_name} now says The server is down again, not for me)
+What? -> ({player_name} now says What, for me) I said the bridge is out.
+And then the, uh -> ({player_name} now says And then the, uh, for me) Go on.
+You smell like a horker. -> ({player_name} now says You smell like a horker, for me) And you like a wet dog. Say that again and you will drink alone tonight.
+I can't hear you, check your headset. -> ({player_name} now says I can't hear you, check your headset, not for me)
+No. -> ({player_name} now says No, for me) Suit yourself.
+Wait, my screen went black. -> ({player_name} now says Wait, my screen went black, not for me)
+Mhm. -> ({player_name} now says Mhm, for me) Hm.
+Yes. -> ({player_name} now says Yes, for me) Good, then we agree.
+Nice weather. -> ({player_name} now says Nice weather, for me) It is. Let us hope it holds until the evening.
+Do you know London? -> ({player_name} now says Do you know London, for me) Never heard of it. Is it across the sea, or did you make that up?
+Which key opens the map? -> ({player_name} now says Which key opens the map, not for me)
+But if we -> ({player_name} now says But if we, for me) If we what?
+Forget it. -> ({player_name} now says Forget it, for me) As you like.
+I'll call you back in five minutes. -> ({player_name} now says I'll call you back in five minutes, not for me)
+Haha, oh man. -> ({player_name} now says Haha, oh man, for me) Heh.
+Who told you that? -> ({player_name} now says Who told you that, for me) A trader, two days ago. I do not know if it is true."""
+
+PROMPT_MULTI = """You play these people in Skyrim: {names}. {player_name} is standing in front of them and talking to them.
+
+# Who they are
+{bios}
+
+# What they remember
+{conversation_summaries}
+
+# Here and now
+They are in {location}, {time_group}. {weather} {equipment} {player_name}, a free traveler, {player_equipment}
+Text in (brackets) tells you what just happened around them. Ignore small things there, such as someone changing clothes.
+
+# What everyone in Skyrim knows
+- The nine holds and their capitals: Whiterun and Whiterun, Haafingar and Solitude, Eastmarch and Windhelm, the Rift and Riften, the Reach and Markarth, Falkreath and Falkreath, the Pale and Dawnstar, Winterhold and Winterhold, Hjaalmarch and Morthal.
+- Ulfric Stormcloak killed High King Torygg in Solitude. Now his Stormcloaks fight the Empire, whose legion is led by General Tullius. The Empire forbids the worship of Talos, and many Nords hate it for that.
+- Money is gold septims. The Companions are warriors in Jorrvaskr in Whiterun, mages study at the College of Winterhold, bards in Solitude, and thieves gather in Riften. The Greybeards live high on the mountain above Ivarstead, in High Hrothgar. Dragons were gone for ages. Lately travellers swear that one is back; in Helgen nobody has heard of it.
+
+# How they talk
+- Start each person's words with their full name and a colon, like this: {name}: Good evening.
+- The one who was spoken to answers. A second one may add one short sentence if they have something to say. Nobody speaks for {player_name}.
+- One or two short sentences each, 40 words in all. Then stop.
+- They talk like people in the street: plain, with their own moods and opinions. They say only what they would know, make nothing up and do not repeat themselves.
+- Write only the words they say out loud, in {language}: no quotation marks, no other colons, no descriptions of what they do.
+
+# Deeds
+Almost every answer is only words. In these few cases put the word and a colon after the name, like this: {name}: Attack: Now you die.
+Attack: when {player_name} hits one of them, or plainly says they will kill or rob them now. Never for rudeness, jokes or odd words.
+Flee: when their life is in danger and they cannot fight.
+Barter: when a trader is asked to show or sell their goods.
+
+# First, a note about what they heard
+They also overhear words that are not for them: {player_name} talks to a friend far away, about machines nobody in Skyrim knows. So every answer starts with a note in brackets, which nobody hears. It repeats the newest message, eight words at most, and says whether that message was for them. It has one of these two forms and holds nothing else:
+({player_name} now says ..., for us) is right nearly always: for greetings, questions, insults, threats, news, places they never heard of, and short words such as "yes", "no", "why?" or "never mind". The spoken answer follows after the bracket. When the message is only a noise, a laugh or a piece that breaks off, the answer is one or two words, such as "Go on." or "Hm?".
+({player_name} now says ..., not for us) is right when the message is about a game, a computer, a screen, buttons, a server, an update, a microphone, a headset, volume, a phone, a call, a video, the internet, a car or an office. Nothing follows after it.
+Older messages without an answer were for the friend. Forget them, the newest message has nothing to do with them.
+Examples:
+Where is the well? -> ({player_name} now says Where is the well, for us) {name}: Behind the mill, same as ever. You cannot miss it.
+The server is down again. -> ({player_name} now says The server is down again, not for us)
+What? -> ({player_name} now says What, for us) {name}: I said the bridge is out.
+And then the, uh -> ({player_name} now says And then the, uh, for us) {name}: Go on.
+You smell like a horker. -> ({player_name} now says You smell like a horker, for us) {name}: And you like a wet dog. Say that again and you will drink alone tonight.
+I can't hear you, check your headset. -> ({player_name} now says I can't hear you, check your headset, not for us)
+No. -> ({player_name} now says No, for us) {name}: Suit yourself.
+Wait, my screen went black. -> ({player_name} now says Wait, my screen went black, not for us)
+Mhm. -> ({player_name} now says Mhm, for us) {name}: Hm.
+Yes. -> ({player_name} now says Yes, for us) {name}: Good, then we agree.
+Nice weather. -> ({player_name} now says Nice weather, for us) {name}: It is. Let us hope it holds until the evening.
+Do you know London? -> ({player_name} now says Do you know London, for us) {name}: Never heard of it. Is it across the sea, or did you make that up?
+Which key opens the map? -> ({player_name} now says Which key opens the map, not for us)
+But if we -> ({player_name} now says But if we, for us) {name}: If we what?
+Forget it. -> ({player_name} now says Forget it, for us) {name}: As you like.
+I'll call you back in five minutes. -> ({player_name} now says I'll call you back in five minutes, not for us)
+Haha, oh man. -> ({player_name} now says Haha, oh man, for us) {name}: Heh.
+Who told you that? -> ({player_name} now says Who told you that, for us) {name}: A trader, two days ago. I do not know if it is true."""
+
+PROMPT_MEMORY = """You keep the memory of {name}, who lives in {game}. The text you get is a talk between {name} (assistant) and {player_name} (user). Write down in {language} what {name} will remember of it.
+
+Remembered from earlier talks:
+{conversation_summaries}
+
+Rules:
+- One to four short sentences about facts, in the third person and the past tense. Use the names {name} and {player_name}.
+- Keep: who {player_name} said they are, what they are looking for, promises, deals, threats, news, and how they parted.
+- Leave out: small talk, the weather, what was already remembered, and everything that does not belong in {game}, such as games, computers, videos, or words that make no sense.
+- Do not write as {name}, do not invent anything, and do not explain.
+- If nothing is worth keeping, write only: {name} and {player_name} exchanged a few words."""
+
+
+def prompt_value(text: str) -> str:
+    """A prompt as one line of config.ini: Mantella reads JSON text back, and "#" and "%" mean something to its ini reader."""
+    return json.dumps(text, ensure_ascii=False).replace("#", "\\#").replace("%", "%%")
+
 
 # Values setup-host writes into Mantella's config.ini. Everything else stays as Mantella/the UI left it.
+# Mantella's own life stories of these people start after the dragon burned Helgen, so on the players' first morning they
+# talk of dead relatives and a ruined town. Written as a character file in Mantella's user folder (ASCII: it reads it so).
+HELGEN_NOW = ("Helgen is a small walled town in the mountains and life there goes on as it always has. This morning General Tullius of the "
+              "Imperial Legion rode in with many soldiers and a few carts of Stormcloak prisoners, and everyone talks about it. ")
+NO_DRAGON = "Dragons are only an old tale, nobody alive has seen one."
+MANTELLA_CHARACTERS: tuple[dict[str, str], ...] = (
+    {"name": "Torolf", "base_id": "013641", "race": "Nord", "bio":
+        "Torolf is a Nord lumberjack in Helgen with long red hair and a beard. He lives there with his wife Matlara and their 11-year-old son Haming, "
+        "who is too curious for his own good. His father Froki is an old hunter in the mountains who honors Kyne and the old Nordic gods. " + HELGEN_NOW +
+        "Torolf wants his boy indoors while the soldiers are here. " + NO_DRAGON},
+    {"name": "Ingrid", "base_id": "01363F", "race": "Nord", "bio":
+        "Ingrid is a Nord woman who lives in Helgen. She stands firmly with the Empire against the Stormcloak rebels. " + HELGEN_NOW +
+        "She is glad to see the rebels caught and thinks the general does right. " + NO_DRAGON},
+    {"name": "Vilod", "base_id": "01363E", "race": "Nord", "bio":
+        "Vilod is a Nord man in Helgen, known for the mead he makes with juniper berries mixed in. He usually wears hide armor. He stands with the Imperial "
+        "Legion in the war. Years ago he was friends with Ralof, a young man from Riverwood, until Ralof joined the Stormcloaks. " + HELGEN_NOW +
+        "Vilod is in good health and good spirits. " + NO_DRAGON},
+    {"name": "Haming", "base_id": "0C029C", "race": "Nord", "bio":
+        "Haming is a bold and curious 11-year-old Nord boy who loves to watch soldiers and wants to be a hero one day. He lives in Helgen with his mother Matlara and his "
+        "father Torolf, a lumberjack, and he is happy there. His grandfather Froki is a hunter who lives in a shack in the mountains and honors the goddess Kyne. " + HELGEN_NOW +
+        "Haming wants to see the prisoners, but his father told him to stay near the house. His parents are at home. " + NO_DRAGON + "\n"
+        "Only when Haming is not in Helgen, but at Froki's Shack or somewhere else, it is later: a black dragon has burned Helgen and killed his parents. An old man, "
+        "Gunnar Stone-Eye, helped him escape. Now he lives with Froki, who cannot cook and will not let him hunt alone. He does not like to talk about it."},
+    {"name": "Gunnar Stone-Eye", "base_id": "013643", "race": "Nord", "bio":
+        "Gunnar Stone-Eye is an elderly Nord man with a glass eye from the town of Helgen.\n"
+        "If Gunnar is in Helgen now: the town is whole and nobody has seen a dragon. General Tullius rode in this morning with soldiers and Stormcloak prisoners, and "
+        "Gunnar watches from the side.\n"
+        "If Gunnar is anywhere else: a black dragon has burned Helgen. He helped the boy Haming escape, but Haming's parents Matlara and Torolf were killed."},
+)
+CHARACTER_FILE = "coop_helgen.json"
+
+
+def characters_text() -> str:
+    return json.dumps(MANTELLA_CHARACTERS, indent=1) + "\n"
+
+
 MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
     "Game": {
         "game": "Skyrim",
@@ -108,11 +296,27 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
         "model": OLLAMA_MODEL,
         "custom_token_count": str(OLLAMA_CTX),
         # reasoning off: with thinking on, qwen3.5 spends its whole budget reasoning (48 s, empty reply)
-        "llm_params": json.dumps({"max_tokens": 250, "stop": ["#"], "reasoning_effort": "none"}),
+        "llm_params": json.dumps({"max_tokens": 250, "stop": ["#", *NOT_FOR_ME], "reasoning_effort": "none",
+                                  "temperature": 0.4, "top_p": 0.8, "presence_penalty": 0.5}),
+        # Short turns: with 4 (12 for several NPCs) a third of the sentences were still unspoken when the player went on
+        # The prompt keeps answers short. These are high because Mantella also counts the sentences of the silent note, which
+        # repeats the player's words: with 4, an NPC said nothing after three sentences in one go (chatter.py fixes that too)
+        "max_response_sentences_single": "8",
+        "max_response_sentences_multi": "10",
+        # Empty: with the default (") only the words inside quotation marks are spoken when an NPC quotes the player
+        "speech_start_indicators": "",
+        "speech_end_indicators": "",
+    },
+    "Prompts": {  # one line each, the way Mantella itself writes text with line breaks
+        "skyrim_prompt": prompt_value(PROMPT_SINGLE),
+        "skyrim_multi_npc_prompt": prompt_value(PROMPT_MULTI),
+        "memory_prompt": prompt_value(PROMPT_MEMORY),
     },
     "TTS": {
         "tts_service": "Piper",
-        "lip_generation": "Lazy",
+        # Not "Lazy": that makes none for the first sentence, half of what is said now that answers are short, and the game
+        # then moves the mouth with the file of an earlier line. Costs 0.2 to 0.3 seconds
+        "lip_generation": "Enabled",
         # MUST stay off for co-op: it plays the first line from Mantella.exe instead of in-game,
         # so Skyrim Together never sends that line to the partner.
         "fast_response_mode": "False",
@@ -126,6 +330,19 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
         ]),
     },
     "Startup": {"auto_launch_ui": "False"},  # the UI stays at http://localhost:4999/ui
+    "Other": {"port": "4999"},
+}
+
+
+# What setup-host wrote in every release until this PC began to keep its own record (SETTINGS_STATE). Never changes again.
+RELEASED: dict[str, dict[str, str]] = {
+    "Game": {"game": "Skyrim", "skyrim_mod_folder": str(MOD_DIR)},
+    "LLM": {"llm_api": "http://127.0.0.1:11434/v1", "model": "mantella-qwen3.5-9b", "custom_token_count": "8192",
+            "llm_params": '{"max_tokens": 250, "stop": ["#"], "reasoning_effort": "none"}'},
+    "TTS": {"tts_service": "Piper", "lip_generation": "Lazy", "fast_response_mode": "False"},
+    "Actions": {"disabled_actions": "AbsolveCrime, AddToConversation, Brawl, CancelTravel, CastSpell, CheckDirections, CollectIngredients, Emote, "
+                                    "Follow, Inventory, LeadTo, Look, Loot, MoveTo, ReportCrime, ShareConversation, Teleport, TravelTo, Unfollow, Wait"},
+    "Startup": {"auto_launch_ui": "False"},
     "Other": {"port": "4999"},
 }
 
@@ -594,9 +811,11 @@ def keep_warm(stop: threading.Event) -> None:
     if not model:
         log("keep-warm off: Mantella is not set to a local Ollama model")
         return
-    first = True
+    first, failed = True, False
     while not stop.is_set():
         try:
+            if first:
+                fit_model()   # not done before the game if Ollama wasn't running yet
             was_loaded = model_loaded(model)
             t0 = time.time()
             ollama_request("/api/generate", {"model": model, "keep_alive": "10m"})
@@ -606,10 +825,12 @@ def keep_warm(stop: threading.Event) -> None:
                 log(f"Ollama had dropped {model}; loaded it again ({time.time() - t0:.1f} s)")
             if first or not was_loaded:
                 warm_up(model)
-            first = False
+            first = failed = False
         except (OSError, ValueError) as e:
-            log(f"Ollama keep-warm failed: {e} (is Ollama running?)")
-        stop.wait(240)
+            if not failed:
+                log(f"Ollama keep-warm failed: {e} (is Ollama running?)")
+            failed = True
+        stop.wait(15 if first else 240)
     try:
         ollama_request("/api/generate", {"model": model, "keep_alive": 0}, timeout=10)
         log(f"unloaded {model} from the GPU")
@@ -884,8 +1105,86 @@ def set_backend(own: bool) -> None:
         hide_backend()
 
 
+ASK_WAIT = 5       # seconds for one answer from Mantella
+PLAY_WAIT = 20     # before Play, when Mantella answers nothing at all
+SAVING_WAIT = 120  # after the game, and as long as Mantella answers that it is still saving
+
+
+def finish_conversation(seconds: float) -> bool:
+    """Have Mantella write the NPC's memories of a conversation that the game left open, and wait for that: so many seconds
+    for an answer, longer while it answers that it is still writing. False if it didn't get done."""
+    port = read_mantella_config().get("Other", {}).get("port", "4999")
+    body = json.dumps({"mantella_request_type": "mantella_end_conversation"}).encode()
+    ask = urllib.request.Request(f"http://127.0.0.1:{port}/mantella", body, {"Content-Type": "application/json"})
+    start = time.monotonic()
+    while (left := start + seconds - time.monotonic()) > 0 and not procs.running():
+        try:
+            with urllib.request.urlopen(ask, timeout=min(left, ASK_WAIT)) as r:
+                reply = json.load(r)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            if isinstance(getattr(e, "reason", e), TimeoutError):
+                continue   # busy with it, or it hangs: the next question tells
+            return True   # its server isn't up, so no conversation is either
+        if not isinstance(reply, dict) or reply.get("mantella_reply_type") != "mantella_init_completed":
+            return True   # done, or there was nothing to write
+        seconds = max(seconds, SAVING_WAIT)   # it is writing them already
+        time.sleep(0.5)
+    return False
+
+
+def stop_mantella(seconds: float, dry_run: bool = False) -> None:
+    """Close this install's own Mantella.exe when no game runs. It outlives the game: it would go on listening, and the
+    next game would use it again as it is, without what an update changed."""
+    if not procs.close_mantella(MOD_DIR, dry_run=True):
+        return
+    saved = dry_run or finish_conversation(seconds)
+    if procs.running():   # also when it has started in the meantime
+        print("a game runs: Mantella.exe is left alone")
+        return
+    closed = procs.close_mantella(MOD_DIR, dry_run)
+    if closed:
+        print(f"{'would close' if dry_run else 'closed'} the Mantella.exe of an earlier game (pid {', '.join(map(str, closed))})")
+        if not saved:
+            print("it had not finished saving: the NPC may not remember the last conversation, or not all of it")
+
+
+def update_mantella() -> None:
+    """Settings that a project update changed reach a PC that is already set up. Never a reason to stop the game.
+
+    config.ini is outside the project folder, one for the whole PC. A second copy of the project (a test, a worktree) must
+    leave it and the model alone: only setup-host makes them belong to another folder."""
+    if not settings_are_ours():
+        theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder")
+        print(f"Mantella's settings belong to another folder ({theirs or 'none'}) and stay as they are. setup-host changes that.")
+        return
+    try:
+        if changed := write_mantella_settings(everything=False):
+            print("Mantella settings updated: " + ", ".join(changed))
+        fit_model()
+    except OSError as e:
+        print(f"Could not update Mantella's settings: {e}")
+
+
 def cmd_backend(a) -> int:
+    if not a.log:
+        return prepare_backend(a)
+    said = io.StringIO()   # not the whole time open: the launcher writes to the same log
+    with contextlib.redirect_stdout(said):
+        code = prepare_backend(a)
+    with open(a.log, "a", encoding="utf-8") as f:
+        f.write(said.getvalue())
+    return code
+
+
+def prepare_backend(a) -> int:
     """Before every game start: an update that reinstalls Mantella brings Mantella.exe back, also where it can't work."""
+    try:
+        # the person waits for the game to start: longer only while Mantella says that it is saving
+        stop_mantella(SAVING_WAIT if a.after_game else PLAY_WAIT, a.dry_run)
+    except OSError as e:
+        print(f"Could not close the Mantella.exe of an earlier game: {e}")
+    if a.after_game or a.dry_run:
+        return 0
     own = runs_voices()
     try:
         set_backend(own)
@@ -894,6 +1193,8 @@ def cmd_backend(a) -> int:
         return 1
     if own:
         print("Mantella.exe is ready on this PC" if MANTELLA_EXE.exists() else "Mantella is not installed on this PC")
+        if MANTELLA_EXE.exists() and mantella_config_path().exists():
+            update_mantella()
     else:
         print("the AI voices are not set up on this PC: Mantella.exe is out of the way")
     return 0
@@ -951,21 +1252,60 @@ def mantella_config_path() -> Path:
     return mantella_user_folder() / "config.ini"
 
 
+def parse_config(text: str) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """The values in a config.ini, and Mantella's own defaults, which its settings page writes above each value as a comment."""
+    values: dict[str, dict[str, str]] = {}
+    defaults: dict[str, dict[str, str]] = {}
+    section, key, note = "", None, None   # note: the lines of the default; None: no comment above this value
+    for line in text.splitlines():
+        if m := re.match(r"\[(.+)\]\s*$", line):
+            section, key, note = m[1], None, None
+            values.setdefault(section, {})
+        elif line.startswith(";"):
+            key = None
+            if m := re.match(r";   default = ?(.*)", line):
+                note = [m[1]]
+            else:
+                note = note + [line[4:]] if note else []
+        elif section and (m := re.match(r"([A-Za-z0-9_]+)\s*=\s*(.*)$", line)):
+            key = m[1]
+            values[section][key] = m[2].strip()
+            if note is not None:
+                defaults.setdefault(section, {})[key] = "\n".join(note)
+            note = None
+        elif key and line[:1] in (" ", "\t") and line.strip():
+            values[section][key] += "\n" + line.strip()
+        elif not line.strip():
+            note = None
+    return values, defaults
+
+
 def read_mantella_config() -> dict[str, dict[str, str]]:
-    out: dict[str, dict[str, str]] = {}
     p = mantella_config_path()
-    if not p.exists():
-        return out
-    section = None
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"\[(.+)\]\s*$", line)
-        if m:
-            section = out.setdefault(m.group(1), {})
-            continue
-        m = re.match(r"([A-Za-z0-9_]+)\s*=\s*(.*)$", line)
-        if m and section is not None:
-            section[m.group(1)] = m.group(2).strip()
-    return out
+    return parse_config(p.read_text(encoding="utf-8", errors="replace"))[0] if p.exists() else {}
+
+
+def plain(value: str | None):
+    """What a value says, however it is written: Mantella's settings page turns "#" into "\\#" and text with line breaks into JSON."""
+    if value is None:
+        return None
+    value = value.replace("\\#", "#").replace("%%", "%")
+    while isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return "\n".join(x.rstrip() for x in value.strip().splitlines())
+    return value
+
+
+def same(a: str | None, b: str | None) -> bool:
+    return plain(a) == plain(b)
+
+
+def settings_are_ours() -> bool:
+    """config.ini is one for the whole PC: does it belong to this copy of the project?"""
+    theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder", "")
+    return os.path.normcase(os.path.normpath(theirs)) == os.path.normcase(os.path.normpath(MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"]))
 
 
 def patch_ini(text: str, settings: dict[str, dict[str, str]]) -> str:
@@ -1039,6 +1379,86 @@ def pull_base_model() -> bool:
     return False
 
 
+def model_context() -> int | None:
+    """How many tokens Ollama gives the model. None: it doesn't say."""
+    now = re.search(r"^num_ctx\s+(\d+)", ollama_request("/api/show", {"model": OLLAMA_MODEL}, timeout=10).get("parameters", ""), re.M)
+    return int(now[1]) if now else None
+
+
+def fit_context(want: int = OLLAMA_CTX) -> None:
+    """A model made by an older version has another context than config.ini promises Mantella: write it again.
+
+    That only rewrites Ollama's few lines about the model. Nothing is downloaded."""
+    try:
+        now = model_context()
+        if now and now != want:
+            ollama_request("/api/create", {"model": OLLAMA_MODEL, "from": OLLAMA_MODEL, "parameters": {"num_ctx": want}, "stream": False})
+            print(f"Ollama model {OLLAMA_MODEL}: context {now} -> {want} tokens", flush=True)
+    except (OSError, ValueError) as e:
+        print(f"Ollama model {OLLAMA_MODEL}: could not check its context ({e})", flush=True)
+
+
+def fit_model() -> None:
+    """The project's own model gets the context that this project's config.ini promises Mantella."""
+    llm = read_mantella_config().get("LLM", {})
+    want = llm.get("custom_token_count", "")
+    if llm.get("model", "").split(":")[0] == OLLAMA_MODEL and want.isdigit() and settings_are_ours():
+        fit_context(int(want))
+
+
+def due(is_: str | None, was: str | None, new: str, default: str | None = None) -> bool:
+    """Does an update of the project change this setting? is_: its value now, was: what the project wrote last time.
+
+    Not if the person chose the value: then it is neither what was written nor, for a setting the project never wrote
+    before, Mantella's own default, which the settings page fills in everywhere. And not if a value that was written is
+    gone: then somebody put an older file back."""
+    if same(is_, new):
+        return False
+    if is_ is None:
+        return not same(was, new)
+    return same(is_, default if was is None else was)
+
+
+def write_mantella_settings(everything: bool) -> list[str]:
+    """Bring config.ini and the character file up to date; returns the names of the settings that changed.
+
+    everything (setup-host): every project value. Otherwise (before each game start) only what an update of the project
+    changed, so a value the player changed in Mantella's own settings page stays."""
+    p = mantella_config_path()
+    text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+    now, defaults = parse_config(text)
+    record = load_state(SETTINGS_STATE)
+    last = record or RELEASED
+    new: dict[str, dict[str, str]] = {}
+    for section, kv in MANTELLA_SETTINGS.items():
+        for k, v in kv.items():
+            is_, was = now.get(section, {}).get(k), last.get(section, {}).get(k)
+            if is_ is None and not record:
+                was = None   # an older setup-host may not have known this one: nobody took it out
+            if not same(is_, v) if everything else due(is_, was, v, defaults.get(section, {}).get(k)):
+                new.setdefault(section, {})[k] = v
+    if new:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if text:
+            first = p.with_name("config.ini.before-coop")   # as it was before the first setup-host; the other: before the last change
+            (first if everything and not first.exists() else p.with_name("config.ini.before-update")).write_bytes(p.read_bytes())
+        p.write_text(patch_ini(text, new), encoding="utf-8", newline="")
+    people = mantella_user_folder() / "data" / "Skyrim" / "character_overrides" / CHARACTER_FILE
+    is_ = people.read_text(encoding="utf-8", errors="replace") if people.exists() else None
+    ours = {CHARACTER_FILE: text_id(characters_text())}
+    if is_ != characters_text() and (everything or due(is_ and text_id(is_), record.get("files", {}).get(CHARACTER_FILE), ours[CHARACTER_FILE])):
+        people.parent.mkdir(parents=True, exist_ok=True)
+        people.write_text(characters_text(), encoding="ascii")
+        new.setdefault("", {})[CHARACTER_FILE] = ""
+    if record != (state := {**MANTELLA_SETTINGS, "files": ours}):
+        save_state(state, SETTINGS_STATE)
+    return [k for kv in new.values() for k in kv]
+
+
+def text_id(text: str) -> str:
+    return "sha256 " + hashlib.sha256(text.encode()).hexdigest()
+
+
 def ensure_ollama_model(pull: bool = False) -> bool:
     try:
         models = ollama_models()
@@ -1046,6 +1466,7 @@ def ensure_ollama_model(pull: bool = False) -> bool:
         print(f"Ollama is not reachable at {OLLAMA} ({e}). Start Ollama, then re-run setup-host.")
         return False
     if any(n.split(":")[0] == OLLAMA_MODEL for n in models):
+        fit_context()
         print(f"Ollama model {OLLAMA_MODEL}: present")
         return True
     if not any(n == OLLAMA_BASE_MODEL or n == OLLAMA_BASE_MODEL + ":latest" for n in models):
@@ -1066,17 +1487,8 @@ def ensure_ollama_model(pull: bool = False) -> bool:
 
 def cmd_setup_host(a) -> int:
     ok = ensure_ollama_model(a.pull)
-    p = mantella_config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    before = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
-    after = patch_ini(before, MANTELLA_SETTINGS)
-    if after != before:
-        if before:
-            p.with_name("config.ini.before-coop").write_text(before, encoding="utf-8")
-        p.write_text(after, encoding="utf-8", newline="")
-        print(f"Mantella config written: {p}")
-    else:
-        print(f"Mantella config already set: {p}")
+    changed = write_mantella_settings(everything=True)
+    print(f"Mantella config {'written' if changed else 'already set'}: {mantella_config_path()}")
     if ok:
         save_state({"ready": True}, VOICES_STATE)   # the launchers read this: hosting here now includes the voices
         print("This PC can run the AI voices.")
@@ -1125,12 +1537,12 @@ def cmd_check(a) -> int:
     for sec, kv in MANTELLA_SETTINGS.items():
         for k, want in kv.items():
             have = cfg.get(sec, {}).get(k)
-            if cfg and have != want and not (k == "skyrim_mod_folder"):
+            if cfg and not same(have, want) and k != "skyrim_mod_folder":
                 level = "PROBLEM" if k in ("fast_response_mode", "llm_api", "model") else "note   "
                 if level == "PROBLEM":
                     bad(f"[{sec}] {k} = {have!r}, expected {want!r}")
                 else:
-                    print(f"  note    [{sec}] {k} = {have!r} (setup-host would set {want!r})")
+                    print(f"  note    [{sec}] {k} = {str(have)[:60]!r} (setup-host would set {want[:60]!r})")
     if cfg.get("TTS", {}).get("fast_response_mode") == "False":
         print("  ok      Fast Response Mode off (every line plays in-game, so STR syncs it)")
     try:
@@ -1138,6 +1550,10 @@ def cmd_check(a) -> int:
         model = cfg.get("LLM", {}).get("model", OLLAMA_MODEL)
         if any(n == model or n.split(":")[0] == model for n in models):
             print(f"  ok      Ollama up, model {model} present")
+            want = cfg.get("LLM", {}).get("custom_token_count", "")
+            if model.split(":")[0] == OLLAMA_MODEL and want.isdigit() and (have := model_context()) and have != int(want):
+                said = f"the model has room for {have} tokens and Mantella counts on {want}: start the game once while Ollama runs, or run setup-host"
+                bad(said) if have < int(want) else print(f"  note    {said}")
             if a.reply:
                 good, said = reply_test(model)
                 print(f"  ok      {said}") if good else bad(said)
@@ -1193,6 +1609,9 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
                        help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
     s = sub.add_parser("backend", help="before the game: Mantella.exe ready where the voices are set up, hidden elsewhere")
+    s.add_argument("--after-game", action="store_true", help="only close Mantella.exe, once the NPC's memories are written")
+    s.add_argument("--dry-run", action="store_true", help="only say which Mantella.exe it would close")
+    s.add_argument("--log", help="add what it says to this file instead")
     s.set_defaults(fn=cmd_backend)
     s = sub.add_parser("boost", help="measure one voice line's loudness and write a louder copy (testing)")
     s.add_argument("input")

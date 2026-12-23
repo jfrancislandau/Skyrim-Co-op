@@ -102,12 +102,26 @@ Powers, shouts and two-handed (master) spells have no side: one press puts them 
 - **Both hands at once:** put one spell on the right and one on the left, and press both buttons.
 - A shout gets more words the longer you hold it. If your hands are down, the button raises them first.
 
+**The window at the top right**, just below where the game writes the name of a place you enter, shows every button that has a spell: the button, the spell, and the hand that casts it. A gold frame means the spell is in that hand now, and the whole box turns gold while it is being cast. The window goes away with the rest of the HUD (menus, dialogue, carts, the `tm` command), and when no button has a spell. It never takes the mouse or a key while you play.
+
+**Put the buttons where they sit on your mouse:** open the magic menu and press **Home**, or click the window. Then press the buttons of your mouse one after the other, row by row, starting at the top left. Each one goes into the marked spot and the next spot gets marked, so 12 thumb buttons take 12 presses.
+
+| Key | What it does |
+|---|---|
+| Arrow keys, or a click | Choose another spot |
+| A button that already has a spot | It moves here. The button that was here goes to its old spot |
+| Delete | Empties the marked spot, for a gap in the grid |
+| Page Up / Page Down | More or fewer columns (1 to 6, 3 at the start) |
+| Home, Esc or Tab | Done |
+
+A button without a spell stays in its spot as a pale box, so the grid keeps the shape of your mouse. A button with a spell but no spot is listed below the others. If that makes more rows than fit on the screen, the whole window gets smaller. The places are yours alone and count for all your characters: they are in `Documents\My Games\Skyrim Special Edition\SKSE\SpellHotkeys.ini`, not in the save. Delete that file to start over.
+
 - **Buttons that work:** the side buttons (Mouse 4 to 8), `1` to `0`, `-`, `=`, the number pad (except `*` and Enter) and F13 to F15. Many gaming mice send number keys from their thumb buttons; those work as they are.
 - **A button the game already uses** (Settings > Controls) is refused, and a message at the top left says what uses it.
 - **The game's own favorites hotkeys** still work on `1` to `8`. If a key has both, the spell you put on it in the magic menu wins. Setting that key again in the favorites menu gives it back to the game.
-- Buttons are saved with your character: each save remembers its own.
+- Which spell is on which button is saved with your character: each save remembers its own.
 
-This is the generated **Spell Hotkeys** mod. Both PCs need it (the mod check compares it), but each player picks their own buttons.
+This is the generated **Spell Hotkeys** mod. Both PCs should have the same version, so both players click **Update** before they play. The server doesn't notice a difference (it compares only plugin names and order), but the launcher and the co-op fingerprint show it. Each player picks their own buttons.
 
 ## House rules (these prevent desync and crashes)
 
@@ -136,12 +150,46 @@ Further apart than that, use these:
 - **F2 > Player Manager > Teleport to player.**
 - **Compass Navigation Overhaul** shows that shared waypoint on the compass, with its name and distance.
 
+## Seeing which quests you are on
+
+The party leader's open quests, with what to do next, show on the other player's screen (on the left, above the magicka bar):
+- **For 15 seconds** after you join, and each time the leader gets a new objective.
+- **The whole list** while you have the Skyrim Together menu open (**F2**). Quests with a small diamond are the ones the
+  leader has ticked in the journal.
+- **All the time**, if you click **Keep on screen** under that list. It then shows the first three.
+
+The leader's own screen doesn't change. If leadership moves to the other player, so does the list.
+
+**Your own journal can still look different, and that's normal.** Skyrim Together passes on a quest step at the moment it
+happens, to whoever is in the party right then. It never catches up on what came before, and it leaves out everything
+under *Miscellaneous*. So go by the list on the screen, and:
+- Start new quests while you are both connected. Then the later steps reach both journals.
+- Don't fix a journal with console commands (`setstage`). A step also moves people, opens doors and hands out items, and
+  doing that out of order can break the quest in your save.
+
+This is the generated **Co-op Quest View** mod plus a script in Skyrim Together's menu. It only shows text: it never
+changes a quest or a save.
+
+## Dead bodies
+
+Skyrim Together shows a body in the same spot to everybody, but the solid part of it, the one your crosshair finds,
+falls by itself on every PC. For the player whose game doesn't run that enemy (usually whoever isn't the leader) it could
+end up steps away or be missing, so the body could be seen but not looted. **Same Bodies** (made for this setup) puts the
+solid part where the body is seen:
+- **When:** usually within a few seconds after the body has come to rest, now and then up to a minute. A body that floats
+  in a current can be looted once it has stopped.
+- **Where to aim:** at the middle of the body. How arms and legs lie can still differ between the two of you.
+- **Dragging:** a body that the other player's game runs goes back to where it lies for them.
+
+If you still can't loot a body, note the time and click **Send logs** in the launcher before you start the game again:
+`SameBodies.log` shows what happened to that body, and every start of the game empties it.
+
 ## What each wish became
 
 | Wish | Status |
 |---|---|
 | Co-op through the repo | Skyrim Together Reborn 1.8.4, own server, mod-check enforced |
-| LLM voice NPCs | Mantella with a local model (Ollama, qwen3.5 9B) on the host's 4090. The leader starts conversations. The friend hears the same voiced lines and sees the subtitles, through `tools\mantella_mirror.py` (one extra window per player each session). See [MANTELLA.md](MANTELLA.md). |
+| LLM voice NPCs | Mantella with a local model (Ollama, qwen3.5 9B) on each PC that has the voices set up. Each of those players can start conversations. Both hear the same voiced lines and see the subtitles, through `tools\mantella_mirror.py` (one extra window per player each session). See [MANTELLA.md](MANTELLA.md). |
 | Lots of magic | Apocalypse, Odin, Elemental Destruction Redux, and Mickey's Healing Spells to heal each other (bought from Winterhold mages). Installed but **off**: Triumvirate, Thunderchild, Wintersun, Andromeda; ask if you want one. |
 | Inventory lag fix | Inventory Lag Fix + Engine Fixes, Display Tweaks, Papyrus Tweaks, Animation Queue Fix |
 | Trainable pets | Fury (installed **off**; leader-owned only, test first) |
@@ -151,6 +199,7 @@ Further apart than that, use these:
 | Movement | True Directional Movement (has an official STR sync config), TK Dodge, Leviathan sprint animation |
 | Pretty combat | BFCO + SCAR + Elden Rim movesets + Precision + Simple Timed Block |
 | See each other on map | Co-op Friend Compass: friends near you are on the compass and map, and where you last saw them when they are further away. See [Seeing each other](#seeing-each-other). |
+| See what quests we are on | Co-op Quest View: the leader's quests and next steps on the other player's screen. See [Seeing which quests you are on](#seeing-which-quests-you-are-on). |
 | BethINI | Settings written for your 4K/4090; BethINI Pie can fine-tune per player |
 | Engine fixes | Bug Fixes SSE, Engine Fixes 7, Scrambled Bugs, po3 Tweaks, USSEP 4.3.9c |
 | More items / loot | WACCF, Heavy Armory, Immersive Armors, Armor Variants Expansion, Zim's Artifacts, Open World Loot, Rich Skyrim Merchants (2x merchant gold). The **Loot Patches** mod merges every mod's leveled lists, so the new items actually drop, and routes them through OWL's loot tables (`tools\loot_patches.py`) |
@@ -172,8 +221,9 @@ may also differ. Everything else must match.
 - **A crash:** the newest `crash-*.log` in `Documents\My Games\Skyrim Special Edition\SKSE\` names the culprit.
 - **Loading an older save asks to activate "prvti ha waccf - delev.esp":** answer **No**. That plugin is only an input to the Loot Patches; ticking it would make the server refuse you. "No" cancels the load, so load the save from the console instead: press `~`, type `load` and the save's file name without `.ess`, press Enter. Save once; newer saves don't ask.
 - **Your character stops responding to keyboard and mouse (the game keeps running, the camera may start circling you):** the Skyrim Together overlay is holding your input while it's hidden. Press **F2** twice (open and close the Skyrim Together menu), and control comes back. If it doesn't: **Esc**, click inside the game window, then the console command `EnablePlayerControls`. What sets it off isn't logged; Alt-Tab, or clicking another window while the menu or chat is open, is the likely cause. Seen on 2026-12-10, a few minutes after connecting, during a fight.
+- **All health bars are gone, yours and the enemies' (the compass still shows):** save, quit Skyrim completely and start it again. The game's "cart mode", which hides the HUD during scenes, was left on. It used to happen to everyone after the Helgen attack, when Alduin knocks you out; the setup now fixes that.
 - **"Failed to load Skyrim Address Library" from Skyrim Together:** `SkyrimTogether.exe` was started outside Mod Organizer, so it can't see the Address Library mod. Close it and start the game with **Play** in the Skyrim Co-op launcher.
-- **The server says it started but your friend can't connect:** run `pwsh -File tools\upnp.ps1 -Check` (see Networking). On a phone hotspot nobody can connect to you at all: see [When player 2 hosts](#when-player-2-hosts).
+- **The server says it started but your friend can't connect:** run `pwsh -File tools\upnp.ps1 -Check` (see Networking). On a phone hotspot nobody can connect to you at all: see [Who should host](#who-should-host).
 - **The chat keeps saying `[Auto-join] Can't reach ...`:** either the server isn't running, or it's trying an old address. Ask for a new invite and use **Join friend**. In the game, press F2: **Disconnect** stops the tries, and **Connect** to the right address makes that the one it remembers.
 - **The party leader changed:** the leader dropped out for a moment. Their game rejoins on its own, and leadership goes back to them when it does. If the host shows as a plain member anyway: F2 > Player Manager, and the current leader picks **Make leader** on the host.
 - **Before adding or removing any mod:** follow [CHANGE_PROCESS.md](CHANGE_PROCESS.md).

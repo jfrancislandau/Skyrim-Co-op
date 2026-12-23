@@ -58,6 +58,15 @@
           "edit": "SkyrimTogetherReborn/UI/index.html",
           "find": "<script src=\"runtime.js\" type=\"module\"></script>",
           "replace": "<script src=\"coop-autojoin.js\"></script><script src=\"runtime.js\" type=\"module\"></script>"
+        },
+        {
+          "copy": "modlist/patches/str-quest-view/coop-quest-view.js",
+          "to": "SkyrimTogetherReborn/UI/coop-quest-view.js"
+        },
+        {
+          "edit": "SkyrimTogetherReborn/UI/index.html",
+          "find": "<script src=\"polyfills.js\" type=\"module\"></script>",
+          "replace": "<script src=\"coop-quest-view.js\"></script><script src=\"polyfills.js\" type=\"module\"></script>"
         }
       ],
       "post_install": "patches: the co-op auto-join script (rejoin the last server after a load or a drop, keep everyone in one party). After an STR update, check the index.html edit still applies and test that a dropped client rejoins by itself."
@@ -3364,7 +3373,15 @@
         }
       ],
       "runtime": ["Sound/Voice/Mantella.esp/MantellaVoice00/"],
-      "post_install": "Both PCs install and enable it with UIExtensions and FonixData Lip Sync Fix (plugins and scripts must match). HOST ONLY runs the backend: MantellaLauncher.dll starts SKSE\\Plugins\\MantellaSoftware\\Mantella.exe with the game (it skips this if one is already running), and it reads Documents\\My Games\\Mantella\\config.ini. That file points at the local Ollama model mantella-qwen3.5-9b (reasoning_effort none, 8K context), Piper TTS and Moonshine STT. Fast Response Mode must stay OFF: it plays the first line from Mantella.exe instead of in-game, so Skyrim Together never sends that line to the partner. Before connecting, the host runs `python -I tools\\mantella_mirror.py host`, which pushes each generated voice line to the friend over TCP 10579. FRIEND: `python -I tools\\mantella_mirror.py join <host-ip>` hides Mantella.exe (renames it .mohidden, outside the fingerprint) and receives the voice files, so Skyrim Together's dialogue sync plays the real line. Only the leader starts Mantella conversations, and only with NPCs the leader's client owns. Test in the Solo profile first (crash reports with Fuz Ro D'oh). See MANTELLA.md."
+      "patches": [
+        {"edit": "SKSE/Plugins/MantellaSoftware/_internal/gradio/__init__.py", "find": "import gradio._simple_templates\n", "replace": "import coop_mantella  # co-op fixes, see MANTELLA.md\nimport gradio._simple_templates\n"},
+        {"copy": "modlist/patches/mantella/coop_mantella/__init__.py", "to": "SKSE/Plugins/MantellaSoftware/_internal/coop_mantella/__init__.py"},
+        {"copy": "modlist/patches/mantella/coop_mantella/proximity.py", "to": "SKSE/Plugins/MantellaSoftware/_internal/coop_mantella/proximity.py"},
+        {"copy": "modlist/patches/mantella/coop_mantella/voice.py", "to": "SKSE/Plugins/MantellaSoftware/_internal/coop_mantella/voice.py"},
+        {"copy": "modlist/patches/mantella/coop_mantella/chatter.py", "to": "SKSE/Plugins/MantellaSoftware/_internal/coop_mantella/chatter.py"},
+        {"copy": "modlist/patches/mantella/coop_mantella/answers.py", "to": "SKSE/Plugins/MantellaSoftware/_internal/coop_mantella/answers.py"}
+      ],
+      "post_install": "Both PCs install and enable it with UIExtensions and FonixData Lip Sync Fix (plugins and scripts must match). HOST ONLY runs the backend: MantellaLauncher.dll starts SKSE\\Plugins\\MantellaSoftware\\Mantella.exe with the game (it skips this if one is already running), and it reads Documents\\My Games\\Mantella\\config.ini. That file points at the local Ollama model mantella-qwen3.5-9b (reasoning_effort none, 16K context, the project's own prompts), Piper TTS and Moonshine STT. Fast Response Mode must stay OFF: it plays the first line from Mantella.exe instead of in-game, so Skyrim Together never sends that line to the partner. Before connecting, the host runs `python -I tools\\mantella_mirror.py host`, which pushes each generated voice line to the friend over TCP 10579. FRIEND: `python -I tools\\mantella_mirror.py join <host-ip>` hides Mantella.exe (renames it .mohidden, outside the fingerprint) and receives the voice files, so Skyrim Together's dialogue sync plays the real line. Only the leader starts Mantella conversations, and only with NPCs the leader's client owns. Test in the Solo profile first (crash reports with Fuz Ro D'oh). See MANTELLA.md."
     },
     {
       "id": "forgotten-city",
@@ -3459,7 +3476,23 @@
           "file": "Alternate Perspective-50307-4-1-0-1765368778.zip"
         }
       ],
-      "post_install": "Load at the bottom, after Immersive Citizens (before STR plugins and the conflict ESP). Talk to Matlara, then sleep in Helgen's Inn to start. Each player makes the character and picks a start OFFLINE, leaves the hub, saves, then connects (never during the vanilla Helgen cart)."
+      "patches": [
+        {
+          "edit": "Scripts/APMQ101.pex",
+          "bytes": [
+            [2506, "0018", "0019"],
+            [2556, "", "0072"],
+            [2568, "00000798", "000007a9"],
+            [3742, "0018", "0019"],
+            [4217, "", "1901004601007001003e03000000010500"]
+          ],
+          "sha256": [
+            "330108957804267b11000a1e039567609b80e21f6b139839c2b220c1f2f3ce1f",
+            "9b3e1629ccb9467549c3adddb9abb8952d7b82998a3dd0216b178d70255dcb40"
+          ]
+        }
+      ],
+      "post_install": "patches: tools/helgen_hud_fix.py makes this step (health bars back after the Helgen intro); after a mod update, run it again. Load at the bottom, after Immersive Citizens (before STR plugins and the conflict ESP). Talk to Matlara, then sleep in Helgen's Inn to start. Each player makes the character and picks a start OFFLINE, leaves the hub, saves, then connects (never during the vanilla Helgen cart)."
     },
     {
       "id": "ap-reborn",
@@ -3534,6 +3567,13 @@
       "tool": "python -I tools/friend_compass.py --check (light plugin from tools/LootPatchers/src/compass, script compiled by tools/papyrus.py; deterministic, sha256 in modlist/friend-compass.sha256). Offline test: tools/tests/test_friend_compass.py. After a Skyrim Together update, check that scripts still have SkyrimTogetherUtils.IsRemotePlayer. Its plugin sits just above Co-op Conflict Resolution.esp."
     },
     {
+      "id": "coop-mantella-range",
+      "mo2_name": "Co-op Mantella Range",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/mantella_range.py --check (light plugin plus four scripts from tools/mantella-range, compiled by tools/papyrus.py; deterministic, sha256 in modlist/mantella-range.sha256). Offline test: tools/tests/test_mantella_range.py. It replaces the scripts of three Mantella spells, so keep it above Mantella in Mod Organizer. After a Mantella update the build stops if one of those scripts changed. Its plugin sits just below Co-op Friend Compass.esp."
+    },
+    {
       "id": "loot-patches",
       "mo2_name": "Loot Patches",
       "generated": true,
@@ -3552,11 +3592,18 @@
       "tool": "python -I tools/str_behavior_configs.py (behavior variables STR syncs for BFCO and Directional Movement Keys, read from those mods' patches; deterministic). Rerun after updating either mod."
     },
     {
-      "id": "skyui-system-menu-order",
-      "mo2_name": "SkyUI System Menu Order",
+      "id": "same-bodies",
+      "mo2_name": "Same Bodies",
       "generated": true,
       "enabled": true,
-      "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with the Installed Content and Mod Manager inserts moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
+      "tool": "python -I tools/body_sync.py --check (our own SKSE DLL, source in tools/body-sync; tests it, builds twice and compares). Only for game 1.6.1170 and Skyrim Together 1.8.4: rebuild after an update of either."
+    },
+    {
+      "id": "coop-quest-view",
+      "mo2_name": "Co-op Quest View",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/quest_view.py --check (our own SKSE DLL, source in tools/quest-view; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game update, or if STR Plugin Messaging API changes its interface version. The panel that shows the quests is a patch in the Skyrim Together Reborn recipe (modlist/patches/str-quest-view); offline test: node tools/tests/coop-quest-view.test.js."
     },
     {
       "id": "spell-hotkeys",
@@ -3564,6 +3611,13 @@
       "generated": true,
       "enabled": true,
       "tool": "python -I tools/spell_hotkeys.py --check (our own SKSE DLL, source in tools/spell-hotkeys; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game or SkyUI update."
+    },
+    {
+      "id": "skyui-system-menu-order",
+      "mo2_name": "SkyUI System Menu Order",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/system_menu_fix.py --check (SkyUI's quest_journal.swf with the Installed Content and Mod Manager inserts moved below Quit, so Quit > Main Menu / Desktop shows on the System tab without scrolling; deterministic, 2 bytes changed). Rerun after updating SkyUI."
     },
     {
       "id": "xlodgen-output",

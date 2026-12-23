@@ -1,10 +1,12 @@
-"""Windows processes: close Skyrim Together's leftover browser helpers (TPProcess.exe).
+"""Windows processes: close Skyrim Together's leftover browser helpers (TPProcess.exe) and a leftover Mantella.exe.
 
 Skyrim Together's in-game browser (CEF) runs TPProcess.exe helpers from the Skyrim Together mod folder, and some
 of them outlive the game. They keep that folder's files locked, so a build or an update that replaces the mod
 fails halfway, and they keep writing the browser cache into MO2's overwrite. Only helpers whose program lies
 inside the given folder are closed, and only while no Skyrim Together runs. Standard library only (ctypes): the
 second player's Python has nothing else.
+
+Mantella.exe outlives the game too, with its voice program piper.exe: see close_mantella.
 """
 from __future__ import annotations
 
@@ -51,8 +53,8 @@ def _kernel32():
     return k
 
 
-def processes() -> list[tuple[int, str]]:
-    """(pid, program file name) of every running process; empty off Windows."""
+def _entries() -> list[tuple[int, str, int]]:
+    """(pid, program file name, pid of the process that started it) of every running process; empty off Windows."""
     if os.name != "nt":
         return []
     k = _kernel32()
@@ -65,11 +67,16 @@ def processes() -> list[tuple[int, str]]:
         e.dwSize = ctypes.sizeof(_Entry)
         ok = k.Process32FirstW(snap, ctypes.byref(e))
         while ok:
-            out.append((int(e.th32ProcessID), e.szExeFile))
+            out.append((int(e.th32ProcessID), e.szExeFile, int(e.th32ParentProcessID)))
             ok = k.Process32NextW(snap, ctypes.byref(e))
     finally:
         k.CloseHandle(snap)
     return out
+
+
+def processes() -> list[tuple[int, str]]:
+    """(pid, program file name) of every running process; empty off Windows."""
+    return [(pid, n) for pid, n, _ in _entries()]
 
 
 def running(names=GAMES) -> list[tuple[int, str]]:
@@ -83,23 +90,13 @@ def _inside(path: str, folder: Path) -> bool:
     return p.startswith(f + os.sep)
 
 
-def close_leftover_helpers(folder: Path, log=print, dry_run: bool = False) -> list[int]:
-    """Close the TPProcess.exe helpers whose program lies inside folder, unless a Skyrim Together runs.
-
-    Returns the pids it closed (with dry_run: would close). A helper it can't open or whose path it can't read
-    is left alone."""
-    if os.name != "nt":
-        return []
-    procs = processes()
-    helpers = [pid for pid, n in procs if n.lower() == HELPER]
-    if not helpers:
-        return []
-    if any(n.lower() == STR_GAME for _, n in procs):
-        log("Skyrim Together is running: its browser helpers (TPProcess.exe) are left alone")
+def _close(pids: list[int], folder: Path, dry_run: bool) -> list[int]:
+    """Close those of pids whose program lies inside folder. One it can't open or whose path it can't read is left alone."""
+    if not pids:
         return []
     k = _kernel32()
     closed = []
-    for pid in helpers:
+    for pid in pids:
         h = k.OpenProcess(_QUERY | _TERMINATE | _SYNCHRONIZE, False, pid)
         if not h:
             continue  # gone, or not ours to open
@@ -116,6 +113,35 @@ def close_leftover_helpers(folder: Path, log=print, dry_run: bool = False) -> li
                 closed.append(pid)
         finally:
             k.CloseHandle(h)
+    return closed
+
+
+def close_mantella(folder: Path, dry_run: bool = False) -> list[int]:
+    """Close the Mantella.exe whose program lies inside folder and the piper.exe it started (or whose starter is gone).
+
+    Returns the pids it closed (with dry_run: would close). A separate copy of Mantella may use this folder's piper.exe:
+    that one is left alone, like the copy itself. The caller checks that no game runs."""
+    entries = _entries()
+    ours = _close([pid for pid, n, _ in entries if n.lower() == "mantella.exe"], folder, dry_run)
+    others = {pid for pid, _, _ in entries} - set(ours)
+    return ours + _close([pid for pid, n, by in entries if n.lower() == "piper.exe" and by not in others], folder, dry_run)
+
+
+def close_leftover_helpers(folder: Path, log=print, dry_run: bool = False) -> list[int]:
+    """Close the TPProcess.exe helpers whose program lies inside folder, unless a Skyrim Together runs.
+
+    Returns the pids it closed (with dry_run: would close). A helper it can't open or whose path it can't read
+    is left alone."""
+    if os.name != "nt":
+        return []
+    procs = processes()
+    helpers = [pid for pid, n in procs if n.lower() == HELPER]
+    if not helpers:
+        return []
+    if any(n.lower() == STR_GAME for _, n in procs):
+        log("Skyrim Together is running: its browser helpers (TPProcess.exe) are left alone")
+        return []
+    closed = _close(helpers, folder, dry_run)
     if closed:
         log(f"{'would close' if dry_run else 'closed'} {len(closed)} leftover Skyrim Together browser helper(s) (TPProcess.exe, pid "
             f"{', '.join(map(str, closed))})")

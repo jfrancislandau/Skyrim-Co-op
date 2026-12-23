@@ -237,7 +237,7 @@ $py = (Get-Content .work\update-state.json -Raw | ConvertFrom-Json).python
 Don't add `--user`: the relay runs with `python -I`, which ignores that folder.
 
 **5. Set up the voices.** This downloads the model (it continues if it is
-interrupted: run it again), makes the version with an 8K context, and writes
+interrupted: run it again), makes the version with a 16K context, and writes
 Mantella's `config.ini`:
 ```powershell
 & $py -I tools\mantella_mirror.py setup-host --pull
@@ -291,7 +291,8 @@ those ports again.
 - Take turns: while an NPC answers one player, that PC leaves out the lines from the
   other player's conversation.
 - The microphone is always on during a conversation. That is the players'
-  choice: don't suggest push-to-talk.
+  choice: don't suggest push-to-talk. NPCs stay silent when the players clearly
+  talk to each other about their own world (`MANTELLA.md`, "What an NPC answers").
 - The other player hears an NPC only if this PC's game controls that NPC. So
   **this player enters an area first** when they want to talk to someone there.
   If the other player hears nothing, both leave and this player goes back in

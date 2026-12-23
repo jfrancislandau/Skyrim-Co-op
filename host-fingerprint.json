@@ -1,5 +1,5 @@
 {
-  "coop_fingerprint": "621e006e5f86",
+  "coop_fingerprint": "8dfa564d9e02",
   "target": "1.6.1170.0",
   "parts": {
     "game_exe": "1c9636207b4613254b03d76c410540e10b539dc9",
@@ -337,6 +337,10 @@
         "2e3bca6063a70b5d009e6d2a023863bb2e104f65"
       ],
       [
+        "Co-op Mantella Range.esp",
+        "d0e14b0c7591f88032e524fbc29a8596f04f8df2"
+      ],
+      [
         "Co-op Conflict Resolution.esp",
         "2e638a287a9d532c5f7cf8ea54e4aedb8ee19f49"
       ],
@@ -350,12 +354,12 @@
       ]
     ],
     "skse_dlls": {
-      "count": 173,
-      "sha1": "9a5036902b05fc1e23d819a2e51eff3e5b2c96e8"
+      "count": 175,
+      "sha1": "779d29fe34f2cee6f9a13c42cd11b0734eca49ef"
     },
     "scripts": {
-      "count": 327,
-      "sha1": "c600b37937db175c4498b5a0c526613a92b7cc36"
+      "count": 328,
+      "sha1": "def2b0c3951a103a1f25435048160054762dd9af"
     },
     "behaviors": {
       "count": 21,
@@ -370,8 +374,8 @@
       "sha1": "420b29bab5e66b654c9af7426278bb199cd51ac6"
     },
     "multiplayer_client": {
-      "count": 299,
-      "sha1": "090988aad9a909e3d2f73481578ea5f327da28dc"
+      "count": 300,
+      "sha1": "0a87305e4d18bd96ccc13a72ded71f2833dab3ea"
     },
     "str_behavior_vars": {
       "count": 189,

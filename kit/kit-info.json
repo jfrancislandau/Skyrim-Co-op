@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261222-2144-621e006e5f86",
-  "host_fingerprint": "621e006e5f86",
-  "built": "2026-12-22T21:44:08",
-  "notes": "One Skyrim Co-op window for both PCs: pick who hosts, and both can talk to AI NPCs. New: Spell Hotkeys (put a spell on a mouse button or number key; one press casts it from the hand you chose) and Friend Compass (your friend's name on the compass and map). The router is found more reliably when hosting.",
+  "kit_id": "20261223-0651-8dfa564d9e02",
+  "host_fingerprint": "8dfa564d9e02",
+  "built": "2026-12-23T06:51:18",
+  "notes": "New: a window at the top right shows your spell keys (press Home in the magic menu to arrange it), the other player's quests are in the F2 panel and can stay on screen, and both of you can loot every body. AI NPCs answer more sensibly and in fewer words, only talk when you are near, stay in group talks, and no longer hang or keep the microphone open. Fixed: missing health bars after Helgen, a crash of the spell window, and several setup problems on a new PC.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
@@ -15,7 +15,6 @@
   ],
   "stock_game_files": {
     "bink2w64.dll": 391360,
-    "ControlMap_Custom.txt": 329,
     "d3dx9_42.dll": 88576,
     "Data/_ResourcePack.bsa": 916509890,
     "Data/_ResourcePack.esl": 78483,

@@ -68,6 +68,11 @@ DEPOTS = [  # Steam console: download_depot 489830 <depot> <manifest>
 ]
 DATA_1_7_104 = {"Data/Skyrim.esm": 249752131, "Data/Update.esm": 19121864, "Data/_ResourcePack.esl": 78483}
 MIN_VCREDIST = (14, 40)
+# SkyrimSE.exe needs these, and Windows itself doesn't bring them. The d3dx9_42.dll next to the game is the mod loader's,
+# which loads the real one.
+DIRECTX = ("X3DAudio1_7.dll", "XINPUT1_3.dll", "d3dx9_42.dll")
+DIRECTX_ITEM = "DirectX files of the game"
+DIRECTX_PAGE = "https://www.microsoft.com/en-us/download/details.aspx?id=8109"  # DirectX End-User Runtimes (June 2010)
 WINGET = {
     "python": "winget install -e --id Python.Python.3.12 --scope user",
     "7zip": "winget install -e --id 7zip.7zip",
@@ -76,10 +81,13 @@ WINGET = {
 
 
 def stock_noise(rel: str) -> bool:
-    """Files the game, MO2 or tools write at runtime: allowed to differ between PCs."""
+    """Files the game, MO2 or tools write at runtime: allowed to differ between PCs. The game writes
+    ControlMap_Custom.txt when a player changes the keys, and screenshots, so those are that player's own."""
     low = rel.lower()
     name = low.rsplit("/", 1)[-1]
-    return name.endswith(".log") or name in ("imgui.ini", "steam_appid.txt", "stock-game-hashes.txt") or \
+    if re.fullmatch(r"screenshot\d+\.(png|bmp|tga|jpg)", low):
+        return True
+    return name.endswith(".log") or name in ("imgui.ini", "steam_appid.txt", "stock-game-hashes.txt", "controlmap_custom.txt") or \
         low.startswith(tuple("data/" + d for d in core.STR_RUNTIME_DIRS))  # Skyrim Together's browser cache
 
 
@@ -231,8 +239,24 @@ def download(url: str, dest: Path) -> None:
 
 
 # --------------------------------------------------------------------------- checks
-def check_prereqs() -> list[tuple[str, bool, str]]:
-    """(name, ok, detail/fix) for everything the setup needs before it starts."""
+def directx_missing() -> list[str]:
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    return [n for n in DIRECTX if not (system / n).exists()]
+
+
+def directx_setup(steam: Path | None) -> str:
+    """What installs them: Microsoft's installer, which Steam puts on the disk with its games, or its web page."""
+    game = skyrim_dir(steam)
+    for common in ([game.parent] if game else []) + ([steam / "steamapps" / "common"] if steam else []):
+        exe = common / "Steamworks Shared" / "_CommonRedist" / "DirectX" / "Jun2010" / "DXSETUP.exe"
+        if exe.exists():
+            return str(exe)
+    return DIRECTX_PAGE
+
+
+def check_prereqs(have_stock_game: bool = False) -> list[tuple[str, bool, str]]:
+    """(name, ok, detail/fix) for everything the setup needs before it starts. have_stock_game: the private copy of
+    the game is complete, so Steam's copy isn't needed any more and may have moved on to another version."""
     out = []
     out.append(("Python", True, sys.version.split()[0]))
     sz = bld.find_7z()
@@ -244,7 +268,13 @@ def check_prereqs() -> list[tuple[str, bool, str]]:
     steam = steam_dir()
     out.append(("Steam", bool(steam), str(steam) if steam else "install Steam and sign in (the person must do this)"))
     game = skyrim_dir(steam)
-    if not game:
+    lacks = directx_missing()
+    if game or have_stock_game:  # not before: their installer comes with Skyrim
+        out.append((DIRECTX_ITEM, not lacks,
+                    "ok" if not lacks else f"{' and '.join(lacks)} missing in Windows. Install them with {directx_setup(steam)}"))
+    if have_stock_game:
+        out.append(("Skyrim Special Edition", True, "the private copy is complete"))
+    elif not game:
         out.append(("Skyrim Special Edition (Steam)", False,
                     "not installed: the person must own it and install it in Steam (steam://install/489830)"))
     else:
@@ -313,7 +343,7 @@ def stock_differences(info: dict, skip_root_files: bool = False) -> list[tuple[s
     """(kind, path) for every file where the Stock Game differs from the host's (by size). kind is
     "missing", "different size" or "extra". skip_root_files ignores the mods' root files (before the first
     `install` puts them there)."""
-    host = {k.lower(): (k, v) for k, v in info["stock_game_files"].items()}
+    host = {k.lower(): (k, v) for k, v in info["stock_game_files"].items() if not stock_noise(k)}
     mine = {p.relative_to(STOCK).as_posix().lower(): p.stat().st_size for p in STOCK.rglob("*") if p.is_file()} \
         if STOCK.exists() else {}
     roots = root_file_names(info) if skip_root_files else set()
@@ -349,6 +379,19 @@ def check_stock_game() -> tuple[bool, str]:
     return True, "ok"
 
 
+def only_too_much() -> list[str]:
+    """The files that are too many in a private copy of the game that is complete otherwise: a loader file that a mod no
+    longer brings, or something put there by hand. They can go without Steam's copy, which may have moved on."""
+    diff = stock_differences(kit_info(), skip_root_files=True)
+    if not diff or any(kind != "extra" for kind, _ in diff):
+        return []
+    for d in DEPOTS:
+        for rel, (_, digest) in d["files"].items():
+            if sha256(STOCK / rel) != digest:
+                return []
+    return [path for _, path in diff]
+
+
 def missing_downloads(include_optional=False) -> list[dict]:
     out = []
     for x in lock_entries(include_optional):
@@ -364,21 +407,24 @@ def cmd_status(a) -> int:
     st = state()
     stages = []
 
-    pre = check_prereqs()
+    stock_ok, stock_why = check_stock_game()
+    have = stock_ok or bool(only_too_much())
+    pre = check_prereqs(have)
     pre_bad = [f"{n}: {d}" for n, ok, d in pre if not ok]
     stages.append({"stage": "prerequisites", "ok": not pre_bad, "detail": pre_bad or [f"{n}: {d}" for n, _, d in pre],
                    "next": "fix the items listed (winget commands run without the person; Steam/Skyrim/disk need the person)"})
 
-    dep = check_depots()
+    # Only needed to build the private copy: Steam or the person may have removed them since
+    dep = [] if have else check_depots()
     dep_bad = [f"depot {d['depot']} ({d['what']}): {why}" for d, ok, why in dep if not ok]
-    stages.append({"stage": "steam_depots", "ok": not dep_bad, "detail": dep_bad or ["both depots verified"],
+    stages.append({"stage": "steam_depots", "ok": not dep_bad,
+                   "detail": dep_bad or ["in the private copy" if have else "both depots verified"],
                    "next": "PERSON: " + depot_instructions()})
 
     ok, why = check_mo2()
     stages.append({"stage": "mo2", "ok": ok, "detail": [why], "next": "python -I tools/friend.py mo2"})
 
-    ok, why = check_stock_game()
-    stages.append({"stage": "stock_game", "ok": ok, "detail": [why], "next": "python -I tools/friend.py stock-game"})
+    stages.append({"stage": "stock_game", "ok": stock_ok, "detail": [stock_why], "next": "python -I tools/friend.py stock-game"})
 
     miss = missing_downloads()
     direct = [x for x in miss if x.get("direct_url")]
@@ -410,6 +456,7 @@ def cmd_status(a) -> int:
     if a.json:
         print(json.dumps({"kit": info["kit_id"], "host_fingerprint": info["host_fingerprint"], "stages": stages,
                           "prereqs": [{"name": n, "ok": ok, "detail": d} for n, ok, d in pre],
+                          "directx_setup": directx_setup(steam_dir()) if any(n == DIRECTX_ITEM and not ok for n, ok, _ in pre) else None,
                           "depot_lines": [f"download_depot {APP} {d['depot']} {d['manifest']}" for d in DEPOTS],
                           "next_stage": nxt and nxt["stage"], "done": nxt is None}, indent=1))
         return 0
@@ -452,6 +499,14 @@ def cmd_mo2(a) -> int:
 
 def cmd_stock_game(a) -> int:
     info = kit_info()
+    extra = only_too_much()
+    if extra:
+        for rel in extra:
+            (STOCK / rel).unlink()
+        print(f"removed {len(extra)} file(s) the host's Stock Game does not have: {', '.join(extra[:30])}")
+        ok, why = check_stock_game()
+        print(f"Stock Game: {why}")
+        return 0 if ok else 1
     dep_bad = [d for d, ok, _ in check_depots() if not ok]
     if dep_bad:
         print(depot_instructions())
@@ -466,7 +521,7 @@ def cmd_stock_game(a) -> int:
     STOCK.mkdir(parents=True, exist_ok=True)
     # Never copy the mods' root files (SKSE loader...) from Steam: an old copy there would replace the kit's.
     roots = sorted(info.get("root_files", []))
-    robocopy(game, STOCK, *(["/XF", *roots] if roots else []))
+    robocopy(game, STOCK, "/XF", "ControlMap_Custom.txt", *roots)  # the player's keys here stay as they are
     content = steam_dir() / "steamapps" / "content" / f"app_{APP}"
     for d in DEPOTS:
         for rel in d["files"]:
@@ -539,6 +594,23 @@ def cmd_fetch_direct(a) -> int:
     return rc
 
 
+def bring(src: Path, dest: Path, keep: bool) -> None:
+    """Copy or move: `dest` appears only when it is complete, so an interrupted copy is never taken for the file."""
+    if not keep:
+        try:
+            return os.replace(src, dest)  # the same drive: done in one step
+        except OSError:
+            pass
+    part = dest.with_name(dest.name + ".part")
+    shutil.copy2(src, part)
+    part.replace(dest)
+    if not keep:
+        try:
+            src.unlink()
+        except OSError:
+            pass  # somebody still has it open: the copy is what counts
+
+
 def cmd_adopt(a) -> int:
     src = Path(a.src) if a.src else downloads_folder()
     want = {}
@@ -549,7 +621,8 @@ def cmd_adopt(a) -> int:
     for p in sorted(src.iterdir()) if src.exists() else []:
         if not p.is_file() or p.stat().st_size not in want:
             continue
-        cands = [x for x in want[p.stat().st_size] if not (DL / x["archive"]).exists()]
+        have = lambda f: f.exists() and f.stat().st_size == p.stat().st_size  # a half copied one is replaced
+        cands = [x for x in want[p.stat().st_size] if not have(DL / x["archive"])]
         if not cands:
             continue
         h = md5(p)
@@ -558,11 +631,10 @@ def cmd_adopt(a) -> int:
             continue
         dest = DL / x["archive"]
         if a.link:
+            dest.unlink(missing_ok=True)
             os.link(p, dest)
-        elif a.copy:
-            shutil.copy2(p, dest)
         else:
-            shutil.move(str(p), dest)
+            bring(p, dest, keep=a.copy)
         placed += 1
         print(f"adopted {x['archive']}")
     print(f"{placed} file(s) placed from {src}")
@@ -601,6 +673,18 @@ def mods_with_root_files(inst_map: dict) -> list[str]:
             if any(x.get("target") == "game_root" for x in e.get("archives", []))]
 
 
+def remove_damaged_downloads() -> list[str]:
+    """Archives that aren't what the host has: the size can be right although a copy or download was cut off."""
+    cache = load_json(MD5_CACHE, {})
+    bad = [x["archive"] for x in lock_entries() if (DL / x["archive"]).exists() and cached_md5(DL / x["archive"], cache) != x["md5"]]
+    for name in bad:
+        (DL / name).unlink()
+        cache.pop(name, None)
+    MD5_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    MD5_CACHE.write_text(json.dumps(cache), encoding="utf-8")
+    return bad
+
+
 def cmd_install(a) -> int:
     info = kit_info()
     if not check_mo2()[0]:
@@ -631,6 +715,9 @@ def cmd_install(a) -> int:
     print("installing mods with the host's exact recipes (this takes a while) ...", flush=True)
     r = run_skymod("build")
     if r.returncode != 0:
+        bad = remove_damaged_downloads()
+        if bad:
+            sys.exit(f"{len(bad)} downloaded file(s) were damaged and are deleted: {', '.join(bad)}. Try again: they are downloaded once more")
         sys.exit("skymod build failed (see above)")
     inst_map = core.load_json(PROJECT / "modlist" / "install.json")
     by_name = {e["mo2_name"]: e for e in inst_map["mods"] if "mo2_name" in e}
@@ -786,7 +873,7 @@ def cmd_verify(a) -> int:
 
 
 def cmd_run(a) -> int:
-    pre_bad = [(n, d) for n, ok, d in check_prereqs() if not ok]
+    pre_bad = [(n, d) for n, ok, d in check_prereqs(check_stock_game()[0] or bool(only_too_much())) if not ok]
     if pre_bad:
         print("Prerequisites missing:")
         for n, d in pre_bad:
@@ -795,7 +882,7 @@ def cmd_run(a) -> int:
     if cmd_mo2(a):
         return 1
     if not check_stock_game()[0]:
-        if any(not ok for _, ok, _ in check_depots()):
+        if not only_too_much() and any(not ok for _, ok, _ in check_depots()):
             print("\nPERSON NEEDED - Steam depots:\n" + depot_instructions())
             return 2
         if cmd_stock_game(a):
