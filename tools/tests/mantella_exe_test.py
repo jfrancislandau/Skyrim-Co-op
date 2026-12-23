@@ -181,7 +181,7 @@ class Copy:
         self.until_your_turn()
 
     def run(self, words: Path):
-        env = {k: v for k, v in os.environ.items() if k != "NoDefaultCurrentDirectoryInExePath"}
+        env = {k: v for k, v in os.environ.items() if k != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
         env |= {"TMP": str(self.root / "tmp"), "TEMP": str(self.root / "tmp"), "MANTELLA_TEST_MIC": str(self.mic)}
         with open(self.root / "console.txt", "w") as console:
             exe = subprocess.Popen([str(self.soft / "Mantella.exe"), "--integrated"], cwd=self.soft, env=env, stdin=subprocess.DEVNULL,
