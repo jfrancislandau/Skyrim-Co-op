@@ -7,6 +7,12 @@
 // the other player sees are the game's work, exactly as if you had pressed the attack button.
 // The window (window.h) is drawn into the game's own HUD, with the drawing calls every Flash movie has: no extra
 // menu that could take the mouse, no graphics hook, and nothing the other player gets.
+//
+// Two threads. The game reads the keys on one of its worker threads, so Listener::ReceiveEvent runs there: keys,
+// casting, arranging, saving, and working out what the menus should show. Menus are Flash movies, which only stand one
+// thread at a time: everything that touches one is in the part "the menus", and runs only in SKSE's UI tasks, where the
+// game works on its menus. (Reading the HUD from the key thread crashed the game on 2026-12-23.) See "between the two
+// threads" for what they tell each other.
 #include "skse64/GameAPI.h"
 #include "skse64/GameData.h"
 #include "skse64/GameForms.h"
@@ -14,15 +20,18 @@
 #include "skse64/GameMenus.h"
 #include "skse64/GameObjects.h"
 #include "skse64/GameReferences.h"
+#include "skse64/Hooks_UI.h"
 #include "skse64/PluginAPI.h"
 #include "skse64/ScaleformMovie.h"
 #include "skse64/ScaleformValue.h"
 #include "skse64_common/skse_version.h"
 
 #include <ShlObj.h>
+#include <atomic>
 #include <cstdarg>
 #include <cstddef>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -73,15 +82,59 @@ void OpenLog() {
 
 void Log(const char* format, ...) {
     if (!g_log) return;
+    _lock_file(g_log);  // both threads write here
     va_list args;
     va_start(args, format);
     vfprintf(g_log, format, args);
     va_end(args);
     fputc('\n', g_log);
     fflush(g_log);
+    _unlock_file(g_log);
 }
 
-// ---------------------------------------------------------------- the game, as hotkeys.h sees it
+// Says once for each thread what the game uses it for.
+class ThreadNote {
+public:
+    explicit ThreadNote(const char* what) : what_(what) {}
+    void Here() {
+        const DWORD id = GetCurrentThreadId();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (known_.size() < 40 && known_.insert(id).second) Log("thread %lu %s", id, what_);
+    }
+
+private:
+    const char* what_;
+    std::mutex mutex_;
+    std::set<DWORD> known_;
+};
+
+// ---------------------------------------------------------------- between the two threads
+
+struct Wish {  // from the key thread: what the menus should show
+    bool draw = false;  // false = nothing new
+    Place place = Place::Elsewhere;
+    std::map<FormId, std::string> labels;  // in a menu: what stands after a spell's name in its list
+    std::vector<Tile> tiles;               // the window
+    bool arranging = false;
+    int columns = 1, marked = 0;
+    std::vector<Key> rest;  // buttons without a spot
+};
+struct Seen {  // from the menus, everything of one moment
+    unsigned number = 0;
+    bool loading = true;            // a loading screen, or nobody has looked yet
+    Place menu = Place::Elsewhere;  // the magic or the favorites menu, when it is open with nothing over it
+    FormId highlighted = 0;         // in that menu
+    double mouseX = 0, mouseY = 0;  // in the magic menu
+    std::shared_ptr<const Picture> window;  // as it is in the magic menu now, for clicks; none = not there
+};
+
+// Held only to copy these, never while calling the game or SKSE: a menu may run code that waits for the key thread.
+std::mutex g_between;
+Wish g_wish;
+Seen g_seen;
+bool g_uiTaskWaits = false;  // never more than one
+
+// ---------------------------------------------------------------- the game, as hotkeys.h sees it. On the key thread
 
 // The game's own attack controls, pressed for the player. The events live here; the game reads them this frame.
 struct Presses {
@@ -126,19 +179,27 @@ struct Presses {
 static_assert(offsetof(ButtonEvent, controlID) == 0x18 && offsetof(ButtonEvent, flags) == 0x28, "ButtonEvent");
 Presses g_presses;
 
-bool IsOpen(const char* menu) {
-    BSFixedString name(menu);
-    const bool open = MenuManager::GetSingleton()->IsMenuOpen(&name);
-    name.Release();
-    return open;
-}
-
 class Skyrim : public Game {
 public:
+    // Once a frame, before anything else.
+    void Look() {
+        const ULONGLONG now = GetTickCount64();
+        std::lock_guard<std::mutex> lock(g_between);
+        if (g_seen.number == seen_.number) {
+            late_++;
+        } else {
+            late_ = 0, looked_ = now;
+            seen_ = g_seen;
+        }
+        gone_ = late_ > 5 && now - looked_ > 100;  // both: a slow frame is no reason, nor are a few quick ones
+    }
+    const Seen& Menus() const { return seen_; }
+    // The player and what they know may be half loaded behind a loading screen. Only a look of just now says there is none.
+    bool Loading() const { return seen_.loading || late_ > 0; }
+
     Place Where() override {
         const InputManager* input = InputManager::GetSingleton();
-        MenuManager* menus = MenuManager::GetSingleton();
-        if (!input || !menus || !*g_thePlayer) return Place::Elsewhere;
+        if (!input || !*g_thePlayer) return Place::Elsewhere;
         if (input->allowTextInput != 0) return Place::Elsewhere;  // typing in a search box
         const auto& contexts = reinterpret_cast<const tArray<UInt32>&>(input->unk108);
         if (!contexts.entries || contexts.count == 0) return Place::Elsewhere;
@@ -148,10 +209,7 @@ public:
             const bool enabled = (input->unk120 & kFavoritesControls) == kFavoritesControls;  // off in beast form
             return enabled && !(*g_thePlayer)->IsDead(1) ? Place::Playing : Place::Elsewhere;
         }
-        if (IsOpen("Console") || IsOpen("MessageBoxMenu")) return Place::Elsewhere;
-        if (IsOpen("MagicMenu")) return Place::MagicMenu;
-        if (IsOpen("FavoritesMenu")) return Place::FavoritesMenu;
-        return Place::Elsewhere;
+        return gone_ ? Place::Elsewhere : seen_.menu;
     }
 
     std::string ControlOn(Key key) override {
@@ -165,20 +223,8 @@ public:
         return "";
     }
 
-    FormId Highlighted(Place menu) override {
-        const bool magic = menu == Place::MagicMenu;
-        BSFixedString name(magic ? "MagicMenu" : "FavoritesMenu");
-        GFxMovieView* view = MenuManager::GetSingleton()->GetMovieView(&name);
-        name.Release();
-        if (!view) return 0;
-        // SkyUI's lists; SKSE adds formId to every entry
-        GFxValue value;
-        const bool found = view->GetVariable(
-            &value, magic ? "_root.Menu_mc.inventoryLists.itemList.selectedEntry.formId"
-                          : "_root.MenuHolder.Menu_mc.itemList.selectedEntry.formId");
-        if (!found || value.GetType() != GFxValue::kType_Number) return 0;
-        return static_cast<FormId>(static_cast<UInt64>(value.GetNumber()));
-    }
+    // What was highlighted a frame or two ago: before the menu itself could do something with this key.
+    FormId Highlighted(Place menu) override { return menu == seen_.menu ? seen_.highlighted : 0; }
 
     Kind KindOf(FormId id) override {
         TESForm* form = LookupFormByID(id);
@@ -250,53 +296,17 @@ public:
         g_notify(text.c_str(), nullptr, true);
     }
     void Note(const std::string& text) override { Log("%s", text.c_str()); }
+
+private:
+    Seen seen_;
+    int late_ = 0;  // frames since the last look at the menus came in
+    ULONGLONG looked_ = 0;
+    bool gone_ = false;  // nobody looks at the menus any more, so what was seen last doesn't count
 };
 
 Skyrim g_game;
 Hotkeys g_hotkeys;
-std::mutex g_mutex;  // the game may write a save from another thread
-
-// ---------------------------------------------------------------- the keys, after each spell's name in the menu
-
-// The game fills the list anew whenever something in it changes, so this looks again ten times a second.
-void ShowKeys(Place menu, bool now) {
-    static ULONGLONG next = 0;
-    if (!now && GetTickCount64() < next) return;
-    next = GetTickCount64() + 100;
-    const bool magic = menu == Place::MagicMenu;
-    BSFixedString name(magic ? "MagicMenu" : "FavoritesMenu");
-    GFxMovieView* view = MenuManager::GetSingleton()->GetMovieView(&name);
-    name.Release();
-    if (!view) return;
-    const std::string list = magic ? "_root.Menu_mc.inventoryLists.itemList" : "_root.MenuHolder.Menu_mc.itemList";
-    GFxValue entries;
-    if (!view->GetVariable(&entries, (list + "._entryList").c_str()) || entries.GetType() != GFxValue::kType_Array) return;
-    bool changed = false;
-    for (UInt32 i = 0, count = entries.GetArraySize(); i < count; i++) {
-        GFxValue entry, form, text;
-        if (!entries.GetElement(i, &entry) || !entry.IsObject()) continue;
-        if (!entry.GetMember("formId", &form) || form.GetType() != GFxValue::kType_Number) continue;
-        if (!entry.GetMember("text", &text) || text.GetType() != GFxValue::kType_String || !text.GetString()) continue;
-        const std::string shown = text.GetString();
-        const std::string wanted =
-            WithoutLabel(shown) + g_hotkeys.LabelOf(g_game, static_cast<FormId>(static_cast<UInt64>(form.GetNumber())));
-        if (wanted == shown) continue;
-        GFxValue fresh;
-        fresh.SetString(wanted.c_str());  // the menu makes its own copy
-        entry.SetMember("text", &fresh);
-        changed = true;
-    }
-    if (changed) view->Invoke((list + ".UpdateList").c_str(), nullptr, static_cast<GFxValue*>(nullptr), 0);
-    // The card beside the list copies the name from it, once, and would go on showing keys that have changed since.
-    const char* card = "_root.Menu_mc.itemCard.ItemName.text";
-    GFxValue title;
-    if (!magic || !view->GetVariable(&title, card) || title.GetType() != GFxValue::kType_String || !title.GetString()) return;
-    const std::string before = title.GetString(), clean = WithoutLabel(before);
-    if (clean == before) return;
-    GFxValue fresh;
-    fresh.SetString(clean.c_str());
-    view->SetVariable(card, &fresh, 1);
-}
+std::mutex g_mutex;  // for these two: the game may write a save from another thread. No UI task takes it
 
 // ---------------------------------------------------------------- where each button sits
 // In a file of the player's own, not in the save: the mouse stays the same whichever character is loaded, and
@@ -326,7 +336,74 @@ void SaveSpots() {
         Log("ERROR: could not write SpellHotkeys.ini (%lu)", GetLastError());
 }
 
-// ---------------------------------------------------------------- the window
+// ---------------------------------------------------------------- the menus. Only in SKSE's UI tasks, down to "asking for a look"
+
+bool IsOpen(const char* menu) {
+    BSFixedString name(menu);
+    const bool open = MenuManager::GetSingleton()->IsMenuOpen(&name);
+    name.Release();
+    return open;
+}
+
+GFxMovieView* ViewOf(const char* menu) {  // good for this task only: the game may throw the menu away after it
+    BSFixedString name(menu);
+    GFxMovieView* view = MenuManager::GetSingleton()->GetMovieView(&name);
+    name.Release();
+    return view;
+}
+
+FormId HighlightedIn(Place menu) {
+    const bool magic = menu == Place::MagicMenu;
+    GFxMovieView* view = ViewOf(magic ? "MagicMenu" : "FavoritesMenu");
+    if (!view) return 0;
+    // SkyUI's lists; SKSE adds formId to every entry
+    GFxValue value;
+    const bool found = view->GetVariable(
+        &value, magic ? "_root.Menu_mc.inventoryLists.itemList.selectedEntry.formId"
+                      : "_root.MenuHolder.Menu_mc.itemList.selectedEntry.formId");
+    if (!found || value.GetType() != GFxValue::kType_Number) return 0;
+    return static_cast<FormId>(static_cast<UInt64>(value.GetNumber()));
+}
+
+// The keys, after each spell's name in the menu. The game fills the list anew whenever something in it changes, so this
+// looks again ten times a second.
+void ShowKeys(Place menu, const std::map<FormId, std::string>& labels) {
+    static ULONGLONG next = 0;
+    static std::map<FormId, std::string> last;
+    if (labels == last && GetTickCount64() < next) return;
+    next = GetTickCount64() + 100, last = labels;
+    const bool magic = menu == Place::MagicMenu;
+    GFxMovieView* view = ViewOf(magic ? "MagicMenu" : "FavoritesMenu");
+    if (!view) return;
+    const std::string list = magic ? "_root.Menu_mc.inventoryLists.itemList" : "_root.MenuHolder.Menu_mc.itemList";
+    GFxValue entries;
+    if (!view->GetVariable(&entries, (list + "._entryList").c_str()) || entries.GetType() != GFxValue::kType_Array) return;
+    bool changed = false;
+    for (UInt32 i = 0, count = entries.GetArraySize(); i < count; i++) {
+        GFxValue entry, form, text;
+        if (!entries.GetElement(i, &entry) || !entry.IsObject()) continue;
+        if (!entry.GetMember("formId", &form) || form.GetType() != GFxValue::kType_Number) continue;
+        if (!entry.GetMember("text", &text) || text.GetType() != GFxValue::kType_String || !text.GetString()) continue;
+        const std::string shown = text.GetString();
+        const auto label = labels.find(static_cast<FormId>(static_cast<UInt64>(form.GetNumber())));
+        const std::string wanted = WithoutLabel(shown) + (label == labels.end() ? "" : label->second);
+        if (wanted == shown) continue;
+        GFxValue fresh;
+        fresh.SetString(wanted.c_str());  // the menu makes its own copy
+        entry.SetMember("text", &fresh);
+        changed = true;
+    }
+    if (changed) view->Invoke((list + ".UpdateList").c_str(), nullptr, static_cast<GFxValue*>(nullptr), 0);
+    // The card beside the list copies the name from it, once, and would go on showing keys that have changed since.
+    const char* card = "_root.Menu_mc.itemCard.ItemName.text";
+    GFxValue title;
+    if (!magic || !view->GetVariable(&title, card) || title.GetType() != GFxValue::kType_String || !title.GetString()) return;
+    const std::string before = title.GetString(), clean = WithoutLabel(before);
+    if (clean == before) return;
+    GFxValue fresh;
+    fresh.SetString(clean.c_str());
+    view->SetVariable(card, &fresh, 1);
+}
 
 // Draws a picture into one of the game's menus, and afterwards only the parts of it that changed.
 class Board {
@@ -334,11 +411,11 @@ public:
     Board(const char* menu, const char* parent, bool hud) : menu_(menu), parent_(parent), hud_(hud) {}
 
     void Show(const Picture& picture) {
-        GFxMovieView* view = View();
+        GFxMovieView* view = ViewOf(menu_);
         // The game makes a menu anew whenever it opens, and the HUD after some loads.
         double x = 0;
         if (!view || !Number(view, clip_ + "._x", x)) {
-            shown_ = Picture(), visible_ = false;
+            shown_ = Picture(), window_ = nullptr, visible_ = false;
             if (!view || picture.parts.empty() || !Create(view)) return;
         }
         if (picture.parts.empty()) return SetVisible(view, false);
@@ -349,18 +426,18 @@ public:
         for (size_t i = 0; i < picture.parts.size(); i++)
             if (i >= shown_.parts.size() || !(picture.parts[i] == shown_.parts[i])) Draw(view, i, picture.parts[i]);
         for (size_t i = picture.parts.size(); i < shown_.parts.size(); i++) Call(view, PartName(i) + ".removeMovieClip", {});
-        shown_ = picture;
+        shown_ = picture, window_ = std::make_shared<Picture>(picture);
         SetVisible(view, true);
     }
     void Hide() {
         if (visible_) Show(Picture());
     }
-    const Picture& Shown() const { return shown_; }
+    std::shared_ptr<const Picture> Shown() const { return window_; }
 
     // SkyUI's menus ask Flash for the visible area in the same way. Without an answer it is a 16:9 screen.
     Screen Frame() {
         Screen screen;
-        GFxMovieView* view = View();
+        GFxMovieView* view = ViewOf(menu_);
         if (!view) return screen;
         double x, y, w, h;
         const std::string visible = "_global.Stage.visibleRect.";
@@ -383,7 +460,7 @@ public:
         return screen;
     }
     bool Cursor(double& x, double& y) const {
-        GFxMovieView* view = View();
+        GFxMovieView* view = ViewOf(menu_);
         return view && Number(view, "_root._xmouse", x) && Number(view, "_root._ymouse", y);
     }
 
@@ -392,15 +469,10 @@ private:
     const std::string parent_, name_ = "CoopSpellButtons", holder_ = parent_ + "." + name_, clip_ = holder_ + ".window";
     const bool hud_;
     Picture shown_;
+    std::shared_ptr<const Picture> window_;  // the same, for the key thread
     bool visible_ = false;
     std::string logged_;  // what the log says about the visible area
 
-    GFxMovieView* View() const {
-        BSFixedString name(menu_);
-        GFxMovieView* view = MenuManager::GetSingleton()->GetMovieView(&name);
-        name.Release();
-        return view;
-    }
     std::string PartName(size_t i) const { return clip_ + ".part" + std::to_string(i); }
 
     static bool Number(GFxMovieView* view, const std::string& path, double& number) {
@@ -514,20 +586,81 @@ private:
 
 Board g_hud("HUD Menu", "_root.HUDMovieBaseInstance", true), g_magicMenu("MagicMenu", "_root", false);
 
-// Twenty times a second is enough to see a spell charge; a key press shows at once.
-void ShowWindow(Place place, bool now) {
-    static ULONGLONG next = 0;
-    if (!now && GetTickCount64() < next) return;
-    next = GetTickCount64() + 50;
-    if (IsOpen("Loading Menu")) return;  // the player and what they know may be half loaded
-    if (place == Place::MagicMenu) {
+void Show(const Wish& wish) {
+    if (wish.place == Place::MagicMenu || wish.place == Place::FavoritesMenu) ShowKeys(wish.place, wish.labels);
+    if (wish.place == Place::MagicMenu) {
         const Screen screen = g_magicMenu.Frame();
-        g_magicMenu.Show(g_arranger.On() ? DrawArranging(TilesToArrange(g_game, g_hotkeys, g_spots, g_arranger), g_spots.Columns(),
-                                                         g_arranger.Marked(), WithoutSpot(g_hotkeys, g_spots), screen)
-                                         : DrawInMenu(TilesToPlay(g_game, g_hotkeys, g_spots), screen));
+        g_magicMenu.Show(wish.arranging ? DrawArranging(wish.tiles, wish.columns, wish.marked, wish.rest, screen)
+                                        : DrawInMenu(wish.tiles, screen));
     }
-    if (place == Place::Playing) g_hud.Show(DrawPlaying(TilesToPlay(g_game, g_hotkeys, g_spots), g_hud.Frame()));
+    if (wish.place == Place::Playing) g_hud.Show(DrawPlaying(wish.tiles, g_hud.Frame()));
     else g_hud.Hide();  // whatever the HUD itself does: the buttons don't work now
+}
+
+std::atomic<bool> g_drawing{false};
+
+class UiTask : public UIDelegate_v1 {
+public:
+    void Run() override {
+        note_.Here();
+        g_drawing = true;
+        Wish wish;
+        {
+            std::lock_guard<std::mutex> lock(g_between);
+            std::swap(wish, g_wish);
+            g_uiTaskWaits = false;
+        }
+        Seen seen;
+        seen.number = ++number_;
+        seen.loading = IsOpen("Loading Menu");
+        if (!seen.loading) {
+            if (wish.draw) Show(wish);
+            if (!IsOpen("Console") && !IsOpen("MessageBoxMenu"))
+                seen.menu = IsOpen("MagicMenu") ? Place::MagicMenu : IsOpen("FavoritesMenu") ? Place::FavoritesMenu : Place::Elsewhere;
+            if (seen.menu != Place::Elsewhere) seen.highlighted = HighlightedIn(seen.menu);
+            if (seen.menu == Place::MagicMenu && g_magicMenu.Cursor(seen.mouseX, seen.mouseY)) seen.window = g_magicMenu.Shown();
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_between);
+            std::swap(seen, g_seen);
+        }
+        g_drawing = false;
+    }
+    void Dispose() override {}  // there is one, for good
+
+private:
+    unsigned number_ = 0;
+    ThreadNote note_{"works on the menus"};
+};
+UiTask g_uiTask;
+
+// ---------------------------------------------------------------- asking for a look at the menus, once a frame
+// Not from the key thread. SKSE holds the lock of its UI tasks while it runs them, and adding one waits for that lock;
+// the key thread has the game's lock on key presses meanwhile. A UI task of any mod that needs that one would stop the
+// game for good. SKSE's other tasks run on the game's worker threads while you play, so they are no better. A thread of
+// our own holds nothing, and nobody waits for it.
+
+SKSETaskInterface* g_tasks = nullptr;
+HANDLE g_frame = nullptr;  // set once a frame
+
+DWORD WINAPI Ask(void*) {
+    while (WaitForSingleObject(g_frame, INFINITE) == WAIT_OBJECT_0) {
+        if (!UIManager::GetSingleton()) continue;  // SKSE would drop the task
+        {
+            std::lock_guard<std::mutex> lock(g_between);
+            if (g_uiTaskWaits) continue;
+            g_uiTaskWaits = true;
+        }
+        g_tasks->AddUITask(&g_uiTask);
+    }
+    return 0;
+}
+
+bool StartAsking() {
+    g_frame = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    const HANDLE thread = g_frame ? CreateThread(nullptr, 0, Ask, nullptr, 0, nullptr) : nullptr;
+    if (thread) CloseHandle(thread);
+    return thread != nullptr;
 }
 
 // ---------------------------------------------------------------- key presses
@@ -537,13 +670,27 @@ public:
     // Called once a frame, with the frame's key presses if there were any.
     EventResult ReceiveEvent(InputEvent** events, InputEventDispatcher*) override {
         if (!events) return kEvent_Continue;
+        Work(events);
+        SetEvent(g_frame);
+        return kEvent_Continue;
+    }
+
+private:
+    ThreadNote note_{"brings the keys"};
+    bool overlapped_ = false;
+    bool changed_ = true;  // something the menus don't show yet
+    ULONGLONG next_ = 0;
+
+    void Work(InputEvent** events) {
         std::lock_guard<std::mutex> lock(g_mutex);
+        note_.Here();
+        if (g_drawing && !overlapped_) overlapped_ = true, Log("keys come while the menus are being worked on");
+        g_game.Look();
         const auto before = g_hotkeys.All();
-        bool changed = false;  // a key went down or up
         for (InputEvent** at = events; *at;) {
             InputEvent* event = *at;
             auto* button = event->eventType == InputEvent::kEventType_Button ? static_cast<ButtonEvent*>(event) : nullptr;
-            if (button && (button->flags == 0 || button->timer == 0)) changed = true;
+            if (button && (button->flags == 0 || button->timer == 0)) changed_ = true;  // a key went down or up
             if (button && (Arranges(button) || IsOurs(button)))
                 *at = event->next;  // take it out of this frame's list: the game's favorites hotkey must not fire too
             else
@@ -552,13 +699,30 @@ public:
         g_hotkeys.OnFrame(g_game, GetTickCount64() / 1000.0);
         g_presses.Send(events);
         const Place place = g_game.Where();
-        if (place == Place::MagicMenu || place == Place::FavoritesMenu) ShowKeys(place, !(g_hotkeys.All() == before));
         if (place != Place::MagicMenu) g_arranger.Stop();
-        ShowWindow(place, changed);
-        return kEvent_Continue;
+        if (!(g_hotkeys.All() == before)) changed_ = true;
+        // Twenty times a second is enough to see a spell charge; a key press shows at once.
+        if (g_game.Loading() || (!changed_ && GetTickCount64() < next_)) return;
+        changed_ = false, next_ = GetTickCount64() + 50;
+        Wish wish = Wanted(place);
+        std::lock_guard<std::mutex> between(g_between);
+        std::swap(wish, g_wish);
     }
 
-private:
+    static Wish Wanted(Place place) {
+        Wish wish;
+        wish.draw = true, wish.place = place;
+        if (place == Place::MagicMenu || place == Place::FavoritesMenu)
+            for (const auto& entry : g_hotkeys.All()) wish.labels[entry.second.form] = g_hotkeys.LabelOf(g_game, entry.second.form);
+        if (place == Place::MagicMenu && g_arranger.On()) {
+            wish.arranging = true, wish.columns = g_spots.Columns(), wish.marked = g_arranger.Marked();
+            wish.tiles = TilesToArrange(g_game, g_hotkeys, g_spots, g_arranger), wish.rest = WithoutSpot(g_hotkeys, g_spots);
+        } else if (place == Place::MagicMenu || place == Place::Playing) {
+            wish.tiles = TilesToPlay(g_game, g_hotkeys, g_spots);
+        }
+        return wish;
+    }
+
     std::set<Key> taken_;  // keys that went down while arranging: ours until they are up again, also after it
 
     static Key KeyOf(const ButtonEvent* event) {
@@ -573,13 +737,13 @@ private:
         if (event->timer != 0) return taken_.count(key) != 0;
         taken_.erase(key);
         if (g_game.Where() != Place::MagicMenu) return false;
-        double x = 0, y = 0;
-        const bool click = key == kMouse && g_magicMenu.Cursor(x, y);
+        const Seen& menu = g_game.Menus();
+        const bool click = key == kMouse && menu.window;
         if (!g_arranger.On()) {
-            if (key != kHome && !(click && g_magicMenu.Shown().Has(x, y))) return false;
+            if (key != kHome && !(click && menu.window->Has(menu.mouseX, menu.mouseY))) return false;
             g_arranger.Start(g_spots);
         } else if (click) {
-            const int spot = g_magicMenu.Shown().SpotAt(x, y);
+            const int spot = menu.window->SpotAt(menu.mouseX, menu.mouseY);
             if (spot >= 0) g_arranger.Mark(g_spots, spot);
         } else if (g_arranger.OnKey(g_spots, key)) {
             SaveSpots();
@@ -611,6 +775,10 @@ void Listen() {
         Log("ERROR: no input dispatcher; hotkeys are off");
         return;
     }
+    if (!StartAsking()) {
+        Log("ERROR: no thread to ask for the menus (%lu); hotkeys are off", GetLastError());
+        return;
+    }
     const char* controls[] = {"Right Attack/Block", "Left Attack/Block", "Shout"};  // by Hand
     for (int i = 0; i < 3; i++) g_presses.controls[i] = BSFixedString(controls[i]).data;  // never released: kept for good
     dispatcher->AddEventSink(&g_listener);
@@ -634,6 +802,9 @@ constexpr UInt32 kPluginId = 'SPHK', kRecord = 'KEYS', kRecordVersion = 2;
 void Forget(SKSESerializationInterface*) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_hotkeys.Clear();
+    Wish none;  // what waits to be drawn is about another character
+    std::lock_guard<std::mutex> between(g_between);
+    std::swap(none, g_wish);
 }
 
 void Save(SKSESerializationInterface* save) {
@@ -687,8 +858,9 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     const PluginHandle plugin = skse->GetPluginHandle();
     auto* messaging = static_cast<SKSEMessagingInterface*>(skse->QueryInterface(kInterface_Messaging));
     auto* save = static_cast<SKSESerializationInterface*>(skse->QueryInterface(kInterface_Serialization));
-    if (!messaging || !save || !messaging->RegisterListener(plugin, "SKSE", OnMessage)) {
-        Log("ERROR: SKSE's messaging or save interface is missing");
+    g_tasks = static_cast<SKSETaskInterface*>(skse->QueryInterface(kInterface_Task));
+    if (!messaging || !save || !g_tasks || !messaging->RegisterListener(plugin, "SKSE", OnMessage)) {
+        Log("ERROR: SKSE's messaging, save or task interface is missing");
         return false;
     }
     save->SetUniqueID(plugin, kPluginId);

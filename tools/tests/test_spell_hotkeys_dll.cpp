@@ -4,26 +4,43 @@
 // The DLL finds the game at fixed distances from the program it is loaded in, so this program keeps a large empty
 // block there and puts pretend functions and objects at the game's own addresses. Every offset below is written
 // out by hand (from CommonLibSSE's published layouts), not taken from the headers the DLL is built with.
+//
+// The game's menus stand one thread at a time, so every pretend menu function fails the test unless it is called from a
+// UI task. Frame() is one frame on one thread; "two threads" near the end does it with real ones.
 #include "skse64/PluginAPI.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <deque>
+#include <functional>
+#include <future>
 #include <map>
+#include <mutex>
+#include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "ole32.lib")
 
-static int g_failed = 0, g_checks = 0;
-#define CHECK(what)                                                   \
-    do {                                                              \
-        ++g_checks;                                                   \
-        if (!(what)) {                                                \
-            ++g_failed;                                               \
-            printf("FAILED line %d: %s\n", __LINE__, #what);          \
-        }                                                             \
+static std::atomic<int> g_failed{0}, g_checks{0};
+#define CHECK(what)                                                                     \
+    do {                                                                                \
+        ++g_checks;                                                                     \
+        if (!(what) && ++g_failed <= 40) printf("FAILED line %d: %s\n", __LINE__, #what); \
     } while (0)
+
+// What this thread is doing for the game right now
+enum class Doing { Else, Keys, Menus };
+static thread_local Doing t_doing = Doing::Else;
+struct Now {
+    const Doing before = t_doing;
+    explicit Now(Doing doing) { t_doing = doing; }
+    ~Now() { t_doing = before; }
+};
+#define ONLY_IN_MENUS() CHECK(t_doing == Doing::Menus)
 
 static char g_world[0x3400000];  // the pretend game's code and data
 static char* const g_base = reinterpret_cast<char*>(GetModuleHandle(nullptr));
@@ -61,22 +78,51 @@ struct Row { double form; std::string text; bool number = true; const char* lent
 static std::vector<Row> g_rows;  // the open menu's list
 static std::string g_listPath, g_card = "Flames";  // the name on the card beside the list
 static int g_redrawn = 0, g_borrowed = 0;  // menu values the DLL holds and must give back
-static ULONGLONG g_clock = 1000000;
+static std::atomic<ULONGLONG> g_clock{1000000};
 static bool g_dead = false, g_knows = true;
 
-static const char* Text(const char* s) { return g_strings.insert(s).first->c_str(); }
-static void** StringCtor(void** self, const char* s) { *self = const_cast<char*>(Text(s)); return self; }
+static std::mutex g_stringsLock;
+static const char* Text(const char* s) {
+    std::lock_guard<std::mutex> lock(g_stringsLock);
+    return g_strings.insert(s).first->c_str();
+}
+static void** StringCtor(void** self, const char* s) {
+    // The table of menus is read by the DLL itself, so this is where it shows: it needs the menu's name for that
+    if (strstr(s, "Menu") || !strcmp(s, "Console")) ONLY_IN_MENUS();
+    *self = const_cast<char*>(Text(s));
+    return self;
+}
 static void StringRelease(void**) {}
 static void Crc(UInt32* out, UInt64) { *out = 0; }
 static void AddSink(void* dispatcher, void* sink) { g_sinks[At<UInt32>(dispatcher, 0x10)++] = sink; }
-static bool IsMenuOpen(void*, const char** name) { return g_open.count(*name) != 0; }
-static void* LookupForm(UInt32 id) { return g_forms.count(id) ? g_forms[id] : nullptr; }
+// Something that happens once, in the middle of the DLL's work: at the n-th of its calls
+class Interruption {
+public:
+    void Set(std::function<void()> what, int calls) { const std::lock_guard<std::mutex> lock(mutex_); what_ = std::move(what), calls_ = calls; }
+    void Call() {
+        std::function<void()> what;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (what_ && --calls_ < 0) what = std::exchange(what_, nullptr);
+        }
+        if (what) what();
+    }
+
+private:
+    std::mutex mutex_;
+    std::function<void()> what_;
+    int calls_ = 0;
+};
+static Interruption g_meanwhile, g_whileAsking;  // while it works on the menus, while it asks SKSE for a UI task
+static bool IsMenuOpen(void*, const char** name) { ONLY_IN_MENUS(); g_meanwhile.Call(); return g_open.count(*name) != 0; }
+static void* LookupForm(UInt32 id) { CHECK(t_doing != Doing::Menus); return g_forms.count(id) ? g_forms[id] : nullptr; }
 static void* RightSlot() { return g_right; }
 static void* LeftSlot() { return g_left; }
 static int g_asked = 0;
-static bool HasSpell(void* player, void*) { ++g_asked; return player == g_player && g_knows; }
-static void Notify(const char* text, const char*, bool) { g_said.push_back(text); }
+static bool HasSpell(void* player, void*) { CHECK(t_doing == Doing::Keys); ++g_asked; return player == g_player && g_knows; }
+static void Notify(const char* text, const char*, bool) { CHECK(t_doing == Doing::Keys); g_said.push_back(text); }
 static void EquipSpell(void* manager, void* player, void* spell, void* slot) {
+    CHECK(t_doing == Doing::Keys);
     CHECK(manager == g_equipManager && player == g_player && slot != nullptr);  // no slot crashes Skyrim Together
     g_equipped.push_back({At<UInt32>(spell, 0x14), slot});
     if (slot == g_left || slot == g_right) At<void*>(g_process, slot == g_left ? 0xF0 : 0xF8) = spell;
@@ -100,6 +146,7 @@ struct Movie {
     int drawn = 0;
 };
 static Movie g_hudMovie, g_menuMovie;
+static int g_drawnInAll = 0;
 static std::string g_hudMode = "All";
 static double g_mouseX = 0, g_mouseY = 0;
 // Measured in hudmenu.swf: the HUD's own clip stands in the middle of the stage, and in it the clip with the name of a
@@ -153,7 +200,7 @@ static bool FlashCall(void* view, const std::string& path, void* result, char* a
     const std::map<std::string, UInt32> drawing = {{"lineStyle", 3}, {"beginFill", 2}, {"moveTo", 2}, {"lineTo", 2}, {"endFill", 0}};
     CHECK(drawing.count(call) && drawing.at(call) == count);
     for (UInt32 i = 0; i < count; i++) CHECK(At<UInt32>(args + 0x18 * i, 0x08) == 3);
-    if (call == "beginFill") movie.clips[clip]["fill"] = Written(args), ++movie.drawn;
+    if (call == "beginFill") movie.clips[clip]["fill"] = Written(args), ++movie.drawn, ++g_drawnInAll;
     if (call == "lineTo") {  // how far the drawing goes
         auto& own = movie.clips[clip];
         own["w"] = std::to_string((std::max)(atof(own["w"].c_str()), At<double>(args, 0x10)));
@@ -205,6 +252,8 @@ static bool Inside(const Area& window) {  // the visible picture, left of SkyUI'
 }
 
 static bool GetVariable(void* view, void* value, const char* path) {
+    ONLY_IN_MENUS();
+    g_meanwhile.Call();
     const std::string wanted = path;
     if (wanted == "_root._xmouse" || wanted == "_root._ymouse") {
         CHECK(view == g_view);
@@ -249,6 +298,7 @@ static bool GetVariable(void* view, void* value, const char* path) {
     return true;
 }
 static void SetVariable(void* view, const char* path, void* value, UInt32) {
+    ONLY_IN_MENUS();
     if (std::string(path).find("CoopSpellButtons") != std::string::npos) {
         CHECK(MovieOf(view).clips.count(Before(path)) == 1);
         MovieOf(view).clips[Before(path)][After(path)] = Written(value);
@@ -257,9 +307,10 @@ static void SetVariable(void* view, const char* path, void* value, UInt32) {
     CHECK(std::string(path) == "_root.Menu_mc.itemCard.ItemName.text" && At<UInt32>(value, 0x08) == 4);
     g_card = At<const char*>(value, 0x10);
 }
-static UInt32 ArraySize(void*, void* list) { CHECK(list == &g_rows); return UInt32(g_rows.size()); }
-static bool GetElement(void*, void*, UInt32 i, void* value) { Borrow(value, 6, &g_rows[i]); return true; }
+static UInt32 ArraySize(void*, void* list) { ONLY_IN_MENUS(); CHECK(list == &g_rows); return UInt32(g_rows.size()); }
+static bool GetElement(void*, void*, UInt32 i, void* value) { ONLY_IN_MENUS(); Borrow(value, 6, &g_rows[i]); return true; }
 static bool GetMember(void*, void* row, const char* name, void* value, bool) {
+    ONLY_IN_MENUS();
     Row& r = *static_cast<Row*>(row);
     if (!strcmp(name, "formId")) At<UInt32>(value, 0x08) = r.number ? 3 : 0, At<double>(value, 0x10) = r.form;
     else if (!strcmp(name, "text")) r.lent = r.text.c_str(), Borrow(value, 4, &r.lent);
@@ -267,18 +318,23 @@ static bool GetMember(void*, void* row, const char* name, void* value, bool) {
     return true;
 }
 static bool SetMember(void*, void* row, const char* name, void* value, bool) {
+    ONLY_IN_MENUS();
     CHECK(!strcmp(name, "text") && At<UInt32>(value, 0x08) == 4);
     static_cast<Row*>(row)->text = At<const char*>(value, 0x10);
     return true;
 }
-static void Release(void*, void*, void*) { --g_borrowed; }
+static void Release(void*, void*, void*) { ONLY_IN_MENUS(); --g_borrowed; }
 static bool Invoke(void* view, const char* path, void* result, void* args, UInt32 count) {
+    ONLY_IN_MENUS();
+    g_meanwhile.Call();
     if (After(path) != "UpdateList") return FlashCall(view, path, result, static_cast<char*>(args), count);
     CHECK(count == 0 && std::string(path) == g_listPath.substr(0, g_listPath.rfind('.')) + ".UpdateList");
     ++g_redrawn;
     return true;
 }
 static ULONGLONG WINAPI Clock() { return g_clock; }
+static Object<0x10> g_uiManager;
+constexpr size_t kUiManager = 0x020F8950;
 static void Unexpected() { printf("the DLL called a game function this test doesn't have\n"), exit(2); }
 
 static void Form(void* form, UInt32 id, UInt8 type, const char* name, size_t nameAt) {
@@ -294,7 +350,7 @@ static void BuildWorld() {
     DWORD old;
     VirtualProtect(g_world, sizeof(g_world), PAGE_EXECUTE_READWRITE, &old);
     Pointer(0x030FC678, g_equipManager), Pointer(0x0315CEA0, g_dispatcher), Pointer(0x030FDA10, g_input);
-    Pointer(0x020F6A00, g_menus), Pointer(0x031874F8, g_player);
+    Pointer(0x020F6A00, g_menus), Pointer(0x031874F8, g_player), Pointer(kUiManager, g_uiManager);
     Function(0x00CEC5D0, StringCtor), Function(0x00CED9A0, StringRelease), Function(0x00CC8460, Crc);
     Function(0x005DC8C0, AddSink), Function(0x00FA37B0, IsMenuOpen), Function(0x001E01A0, LookupForm);
     Function(0x00388980, RightSlot), Function(0x00388970, LeftSlot), Function(0x006C4C50, HasSpell);
@@ -346,10 +402,42 @@ static std::vector<char> g_record;
 static size_t g_readAt;
 static bool g_recordRead;
 
+// SKSE's UI tasks, with its lock (Hooks_UI.cpp, and the same in the installed 2.2.8's code): it stays locked while they run
+struct Task { virtual void Run() = 0; virtual void Dispose() = 0; };
+static std::deque<Task*> g_uiTasks;
+static std::recursive_mutex g_uiTasksLock;
+static std::atomic<int> g_waiting{0};
+static int g_looks = 0;
+static void AddTask(void*) { CHECK(!"SKSE's other tasks: the game runs them on its worker threads"); }
+static void AddUITask(void* task) {
+    CHECK(t_doing != Doing::Keys);   // the key thread would wait here for every UI task of every mod
+    CHECK(t_doing != Doing::Menus);  // SKSE goes on until no task is left: one that asks again would never end
+    CHECK(*reinterpret_cast<void**>(Address(kUiManager)) != nullptr);  // SKSE drops the task, and nobody hears of it
+    g_whileAsking.Call();
+    std::lock_guard<std::recursive_mutex> lock(g_uiTasksLock);
+    g_uiTasks.push_back(static_cast<Task*>(task));
+    CHECK(++g_waiting == 1);  // never more than one
+}
+static std::function<void()> g_menuNews;  // a menu opens or closes: the game does that right before the UI tasks
+static void Menus() {
+    const Now now(Doing::Menus);
+    if (g_menuNews) std::exchange(g_menuNews, nullptr)();
+    std::lock_guard<std::recursive_mutex> lock(g_uiTasksLock);
+    for (int count = 0; !g_uiTasks.empty();) {
+        if (++count > 10) printf("FAILED: the UI tasks never end\n"), fflush(stdout), _exit(1);
+        Task* task = g_uiTasks.front();
+        g_uiTasks.pop_front(), --g_waiting, ++g_looks;
+        task->Run(), task->Dispose();
+        CHECK(g_borrowed == 0);  // no menu value is kept: the menu may be gone the next time
+    }
+}
+
 static SKSEMessagingInterface g_messaging;
 static SKSESerializationInterface g_serialization;
+static SKSETaskInterface g_taskInterface = {2, reinterpret_cast<void (*)(TaskDelegate*)>(AddTask), reinterpret_cast<void (*)(UIDelegate_v1*)>(AddUITask)};
 static void* QueryInterface(UInt32 id) {
-    return id == kInterface_Messaging ? (void*)&g_messaging : id == kInterface_Serialization ? (void*)&g_serialization : nullptr;
+    return id == kInterface_Messaging ? (void*)&g_messaging : id == kInterface_Serialization ? (void*)&g_serialization
+         : id == kInterface_Task ? (void*)&g_taskInterface : nullptr;
 }
 
 static void BuildSkse(SKSEInterface& skse) {
@@ -433,14 +521,16 @@ static Event Keyboard(UInt32 key, float value, float held) { return Key(0, key, 
 // One frame of 20 ms: hand the events to the DLL as the game would, return how many are left for the game. The DLL's
 // own presses of the attack and shout controls are taken out of the count and noted: "Left+ Left Left-".
 static std::string g_attacks;
-static size_t Frame(std::vector<Event> events) {
+static ULONGLONG g_frameTime = 20;
+static bool g_tasksRun = true;  // false: the game doesn't get to its tasks and menus
+static size_t Keys(std::vector<Event> events) {  // the key thread's part of the frame
+    const Now now(Doing::Keys);
     void* head = nullptr;
     for (size_t i = events.size(); i-- > 0;) At<void*>(&events[i], 0x10) = head, head = &events[i];
     void* sink = g_sinks[0];
     const auto receive = reinterpret_cast<UInt32 (*)(void*, void**, void*)>((*static_cast<void***>(sink))[1]);
-    g_clock += 20;
+    g_clock += g_frameTime;
     CHECK(receive(sink, &head, g_dispatcher) == 0);
-    CHECK(g_borrowed == 0);
     size_t left = 0;
     for (void* e = head; e; e = At<void*>(e, 0x10)) {
         const char* control = At<const char*>(e, 0x18);
@@ -452,6 +542,17 @@ static size_t Frame(std::vector<Event> events) {
                               : At<UInt32>(e, 0x08) == 1 && At<UInt32>(e, 0x20) == (name == "Left" ? 0u : 1u));
         g_attacks += (g_attacks.empty() ? "" : " ") + name + (value == 0 ? "-" : held == 0 ? "+" : "");
     }
+    return left;
+}
+static size_t Frame(std::vector<Event> events) {
+    const size_t left = Keys(std::move(events));
+    if (!g_tasksRun) return left;
+    // the DLL's own thread asks for a UI task after each frame of keys: give it the time for that
+    for (const ULONGLONG end = GetTickCount64() + 5000; !g_waiting && *reinterpret_cast<void**>(Address(kUiManager));) {
+        if (GetTickCount64() > end) printf("FAILED: nobody asks for a UI task\n"), exit(1);
+        YieldProcessor();
+    }
+    Menus();
     return left;
 }
 static size_t Press(Event (*device)(UInt32, float, float), UInt32 key, float seconds) {
@@ -475,7 +576,14 @@ static std::string Attacks() {
 }
 static UInt32& State(void* caster) { return At<UInt32>(caster, 0x30); }
 static void Frames(int count) { for (int i = 0; i < count; i++) CHECK(Frame({}) == 0); }
-static void Open(const char* menu, double highlighted) { g_open = {menu}, g_highlighted = highlighted, g_contexts[1] = 3; }
+// Nobody presses a key in the very frame in which a menu opens or its cursor moves on, so a frame goes by.
+static void Open(const char* menu, double highlighted) {
+    g_menuNews = [=] { g_open = {menu}, g_highlighted = highlighted, g_contexts[1] = 3; };
+    Frames(1);
+}
+static void Over(const char* menu) { g_menuNews = [=] { g_open.insert(menu); }, Frames(1); }
+static void Highlight(double form) { g_highlighted = form, Frames(1); }
+static void Point(double x, double y) { g_mouseX = x, g_mouseY = y, Frames(1); }
 static void Close() { g_open.clear(), g_contexts[1] = 0; }
 static std::string Said() { return g_said.empty() ? "" : g_said.back(); }
 
@@ -483,7 +591,7 @@ static HMODULE g_dll;
 static LONG CALLBACK Crashed(EXCEPTION_POINTERS* e) {
     auto at = static_cast<char*>(e->ExceptionRecord->ExceptionAddress);
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
-        printf("crash at DLL+%llx, game+%llx, reading %llx, after check %d\n", at - (char*)g_dll, at - g_base, e->ExceptionRecord->ExceptionInformation[1], g_checks);
+        printf("crash at DLL+%llx, game+%llx, reading %llx, after check %d\n", at - (char*)g_dll, at - g_base, e->ExceptionRecord->ExceptionInformation[1], g_checks.load());
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -525,11 +633,11 @@ int main(int, char** args) {
     CHECK(g_listPath == "_root.Menu_mc.inventoryLists.itemList._entryList");
     Tap(Keyboard, 3), Tap(Keyboard, 3);
     CHECK(g_rows[0].text == "Flames  [2 left, Mouse 4 right]" && g_redrawn == 3);
-    g_highlighted = 0x7E8E4, Tap(Keyboard, 0x4E);
+    Highlight(0x7E8E4), Tap(Keyboard, 0x4E);
     CHECK(g_rows[1].text == "Blizzard  [Num +]");
-    g_highlighted = 0xCDB70, Tap(Keyboard, 0x4A);
+    Highlight(0xCDB70), Tap(Keyboard, 0x4A);
     CHECK(g_rows[2].text == "Battle Cry  [Num -]");
-    g_highlighted = 0xFE013E07, Tap(Keyboard, 0x0B);  // a light plugin's id: the highest a menu can hand over
+    Highlight(0xFE013E07), Tap(Keyboard, 0x0B);  // a light plugin's id: the highest a menu can hand over
     CHECK(g_rows[4].text == "Unrelenting Force  [0]" && g_rows[3].text == "Magicka");
     CHECK(g_said.empty());
     const int drawn = g_redrawn;
@@ -540,15 +648,15 @@ int main(int, char** args) {
     g_rows[0].text = "Flames", g_rows[1].text = "Blizzard";  // the game filled the list anew
     Frames(6);
     CHECK(g_redrawn == drawn + 1 && g_rows[0].text == "Flames  [2 left, Mouse 4 right]" && g_rows[1].text == "Blizzard  [Num +]");
-    g_highlighted = 0xABCDE, Tap(Keyboard, 0x0A);
+    Highlight(0xABCDE), Tap(Keyboard, 0x0A);
     CHECK(Said() == "Only spells, powers and shouts can go on 9");
     Tap(Mouse, 4);
     CHECK(Said() == "Mouse 5 is already Sprint: change that in Settings > Controls first");
-    At<UInt8>(g_input, 0x128) = 1, g_highlighted = 0x12FCD;  // typing in the search box
+    At<UInt8>(g_input, 0x128) = 1, Highlight(0x12FCD);  // typing in the search box
     const size_t said = g_said.size();
     Tap(Keyboard, 0x0A);
     At<UInt8>(g_input, 0x128) = 0;
-    g_open.insert("MessageBoxMenu"), Tap(Keyboard, 0x0A);
+    Over("MessageBoxMenu"), Tap(Keyboard, 0x0A);
     CHECK(g_said.size() == said && g_equipped.empty());
     Open("FavoritesMenu", 0x12EB7), Tap(Keyboard, 0x0A);
     CHECK(g_path == "_root.MenuHolder.Menu_mc.itemList.selectedEntry.formId");
@@ -657,8 +765,9 @@ int main(int, char** args) {
     CHECK(Hud() == "");
     g_contexts[1] = 0, Frames(4);
     CHECK(Hud().size() > 50);
+    g_menuNews = [] { g_open = {"Loading Menu"}; }, Frames(1);
     const int asked = g_asked;
-    g_open = {"Loading Menu"}, Frames(100), Close();
+    Frames(100), Close();
     CHECK(g_asked == asked);  // during a loading screen the player may not be there yet
     Frames(4);
     CHECK(g_asked > asked);
@@ -676,7 +785,7 @@ int main(int, char** args) {
     g_contexts[1] = 1;
     CHECK(Tap(Keyboard, 0xC7) == 4);
     for (const char* other : {"Console", "MessageBoxMenu"}) {
-        Open("MagicMenu", 0x12FCD), g_open.insert(other);
+        Open("MagicMenu", 0x12FCD), Over(other);
         CHECK(Tap(Keyboard, 0xC7) == 4 && InMenu().find("Which button is where?") == std::string::npos);
     }
     Open("MagicMenu", 0x12FCD), At<UInt8>(g_input, 0x128) = 1;  // typing in the search box
@@ -700,7 +809,7 @@ int main(int, char** args) {
     CHECK(Tap(Keyboard, 0xC9) == 0 && Spots() == "columns = 4\nspots = Num +, Mouse 4, Mouse 5, 2\n");
     CHECK(Tap(Keyboard, 0x11) == 0 && Tap(Mouse, 1) == 0 && Tap(Mouse, 8) == 0);  // W, right button, wheel: nothing reaches the menu
     // a click on the second spot: four columns of 82, 24 + 52 from the top
-    g_mouseX = 1280 - 84 - 200, g_mouseY = 90;
+    Point(1280 - 84 - 200, 90);
     CHECK(Tap(Mouse, 0) == 0 && Tap(Keyboard, 0xD3) == 0 && Spots() == "columns = 4\nspots = Num +, , Mouse 5, 2\n");
     Event move2 = Key(1, 0, 0, 0);
     At<UInt32>(&move2, 0x0C) = 1;
@@ -762,7 +871,7 @@ int main(int, char** args) {
     CHECK(g_record.size() == 34 * 12);
     g_recordRead = false, g_onLoad(&g_serialization), Open("MagicMenu", 0x12FCD), Frames(4), Tap(Keyboard, 0xC7);
     for (int i = 0; i < 6; i++) Tap(Keyboard, 0xC9);
-    g_mouseX = MenuWindow().x + 60, g_mouseY = MenuWindow().y + 80, Tap(Mouse, 0);
+    Point(MenuWindow().x + 60, MenuWindow().y + 80), Tap(Mouse, 0);
     for (int i = 0; i < 40; i++) Tap(Keyboard, 0xD3), Tap(Keyboard, 0xCD);  // empty every spot
     CHECK(Spots() == "columns = 6\nspots = \n");
     for (int i = 0; i < 6; i++) Tap(Keyboard, 0xD1);
@@ -774,9 +883,9 @@ int main(int, char** args) {
     Tap(Keyboard, 0xC7), Frames(4);
     Area tall = MenuWindow();
     CHECK(Inside(tall) && tall.y + tall.h <= 630.01 && atof(g_menuMovie.clips["_root.CoopSpellButtons.window"]["_xscale"].c_str()) < 80);
-    g_mouseX = tall.x + 60, g_mouseY = tall.y + tall.h + 5;  // under the smaller window, where the full size would reach
+    Point(tall.x + 60, tall.y + tall.h + 5);  // under the smaller window, where the full size would reach
     CHECK(Tap(Mouse, 0) == 4 && InMenu().find("Which button is where?") == std::string::npos);
-    g_mouseX = tall.x + 3, g_mouseY = tall.y + tall.h - 3;
+    Point(tall.x + 3, tall.y + tall.h - 3);
     CHECK(Tap(Mouse, 0) == 0 && InMenu().find("Which button is where?") == 0);
     Close(), Frames(4);
     tall = HudWindow();
@@ -799,12 +908,171 @@ int main(int, char** args) {
     CHECK(Hud().find("Fire &amp; &lt;Ice&gt;") != std::string::npos && Hud().find("<Ice>") == std::string::npos);
     Spell(g_flames, 0x12FCD, "Flames", g_right, 0), g_onRevert(&g_serialization), Frames(4);
 
+    // ---- two threads
+    // The key thread is held up for as long as a UI task runs? Then a UI task that needs something of the key thread
+    // stops the game for good. So a whole frame of keys, a save and a load must get through in the middle of each of them.
+    g_hudMovie = g_menuMovie = Movie();
+    g_recordRead = false, g_onLoad(&g_serialization), Frames(4);
+    int through = 0;
+    for (int round = 0; round < 60; round++) {
+        if (round == 20) Open("MagicMenu", 0x12FCD);
+        if (round == 40) Open("FavoritesMenu", 0x12EB7);
+        if (round % 10 == 0) g_hudMovie = g_menuMovie = Movie(), g_rows[0].text = "Flames";  // Invoke, not only GetVariable
+        const auto interrupt = [&] {
+            auto done = std::async(std::launch::async, [&] {
+                Keys({Keyboard(3, 1, 0)}), Keys({Keyboard(3, 0, 0.02f)});
+                g_onSave(&g_serialization), g_onRevert(&g_serialization), g_recordRead = false, g_onLoad(&g_serialization);
+            });
+            if (done.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                printf("FAILED: the key thread and a UI task wait for each other\n"), fflush(stdout), _exit(1);
+            ++through;
+        };
+        if (round % 4 == 3) g_whileAsking.Set(interrupt, 0);
+        else g_meanwhile.Set(interrupt, round * 5 % 23);
+        Frames(8);
+    }
+    CHECK(through == 60);
+    Close(), Frames(200), Attacks(), g_equipped.clear();
+
+    // the game doesn't get to its tasks for a while: the buttons work, nothing piles up, and nobody asks the player much
+    g_record = five, g_recordRead = false, g_onLoad(&g_serialization), Frames(4);
+    CHECK(Hud().size() > 50);
+    At<void*>(g_process, 0xF8) = nullptr, g_tasksRun = false;
+    CHECK(Tap(Mouse, 3) == 0 && took({{0x12FCD, g_right}}));
+    State(g_rightCaster) = 3, Frames(4), State(g_rightCaster) = 0;
+    CHECK(Attacks() == "Right+ Right-");
+    int before = g_asked;
+    painted = g_hudMovie.drawn, Frames(500);
+    CHECK(g_asked == before && g_waiting == 1 && g_hudMovie.drawn == painted);
+    g_hudMovie = Movie(), g_onRevert(&g_serialization), Menus();
+    CHECK(Hud() == "");  // a save was loaded meanwhile: the old character's spells are not drawn any more
+    g_recordRead = false, g_onLoad(&g_serialization), g_tasksRun = true, Frames(4);
+    CHECK(Hud().size() > 50);
+
+    // a loading screen may have come up unseen: the player is asked for one frame more at most
+    g_tasksRun = false, Frames(1), before = g_asked, Frames(20);
+    CHECK(g_asked == before);
+    g_tasksRun = true, Frames(4);
+
+    // SKSE has nobody to give a UI task to
+    Sleep(50), Menus();  // no task on its way any more
+    Pointer(kUiManager, nullptr), g_hudMovie = Movie(), Frames(100);
+    CHECK(Hud() == "" && g_waiting == 0);
+    Pointer(kUiManager, g_uiManager), Frames(5);
+    CHECK(Hud().size() > 50);
+
+    // a menu that is gone never gives a key its spell, whether its end was seen or the menus just stopped
+    const auto keys = [] { g_onSave(&g_serialization); return g_record; };
+    const auto bound = keys();
+    const size_t told = g_said.size();
+    Open("MagicMenu", 0x12FCD), Open("InventoryMenu", 0xCDB70);
+    Tap(Keyboard, 0x52), Tap(Keyboard, 0xC7);
+    CHECK(keys() == bound && InMenu().find("Which button is where?") == std::string::npos);
+    Open("MagicMenu", 0x12FCD), g_tasksRun = false, g_open = {"InventoryMenu"}, Frames(6);
+    CHECK(Tap(Keyboard, 0x52) == 4 && Tap(Keyboard, 0xC7) == 4 && keys() == bound);
+    g_tasksRun = true, Open("MagicMenu", 0x7E8E4);
+    Tap(Keyboard, 0x52);
+    CHECK(keys().size() == bound.size() + 12);
+    CHECK(Hud() == "" && InMenu().find("Num 0,both,Blizzard") != std::string::npos);  // the one that is highlighted now
+    Tap(Keyboard, 0x52);
+    CHECK(keys() == bound && g_said.size() == told);
+    Tap(Keyboard, 0xC7), g_tasksRun = false, Frames(3), g_tasksRun = true, Frames(4);  // but a short stop ends nothing
+    CHECK(InMenu().find("Which button is where?") == 0 && Tap(Keyboard, 0xC7) == 0);
+    g_tasksRun = false, Frames(2), Keys({Keyboard(0x52, 1, 0)}), Keys({Keyboard(0x52, 0, 0.02f)}), g_tasksRun = true, Frames(4);
+    CHECK(keys().size() == bound.size() + 12);
+    Tap(Keyboard, 0x52);
+    CHECK(keys() == bound);
+    for (const auto& [time, frames] : {std::pair<ULONGLONG, int>{300, 1}, {1, 30}}) {  // one slow frame, many quick ones
+        g_tasksRun = false, g_frameTime = time, Frames(frames);
+        Keys({Keyboard(0x52, 1, 0)}), Keys({Keyboard(0x52, 0, 0.02f)});
+        g_tasksRun = true, g_frameTime = 20, Frames(4);
+        CHECK(keys().size() == bound.size() + 12);
+        Tap(Keyboard, 0x52);
+        CHECK(keys() == bound);
+    }
+    Close(), Frames(4);
+
+    // the UI tasks come only with every second frame of keys: the window still keeps up
+    const auto halves = [](int count) {
+        for (int i = 0; i < count; i++) Keys({}), Frame({});
+    };
+    At<void*>(g_process, 0xF8) = nullptr, Keys({Mouse(3, 1, 0)}), Frame({Mouse(3, 0, 0.02f)}), halves(2);
+    CHECK(Hud().find("Mouse 4,right,Flames!") != std::string::npos);
+    State(g_rightCaster) = 3, halves(5), State(g_rightCaster) = 0, halves(5);
+    CHECK(Hud().size() > 50 && Hud().find('!') == std::string::npos);
+    Attacks(), g_equipped.clear();
+
+    // now both at once: keys on one thread, tasks and menus on another, saves on a third. Outside the magic menu a
+    // spell is "highlighted" that must never get a key.
+    g_onRevert(&g_serialization), Frames(4), g_record.clear(), g_said.clear();
+    CopyFileW(SpotsFile().c_str(), L"spots.ini", FALSE);
+    std::atomic<bool> over{false};
+    std::atomic<int> frames{0}, saves{0};
+    const int looks = g_looks, drawnBefore = g_drawnInAll;
+    std::thread keyThread([&] {
+        std::mt19937 dice(1);
+        const auto frame = [&](std::vector<Event> events) {
+            Keys(std::move(events)), ++frames;
+            for (UInt32 wait = dice() % 20000; wait > 0; wait--) YieldProcessor();  // so that they meet at every point
+        };
+        const UInt32 some[] = {2, 3, 0x0B, 0x0C, 0x4A, 0x4E, 0x52, 0xC7, 0xD0, 0xD3, 0x01};
+        while (!over) {
+            const bool mouse = dice() % 3 == 0;
+            const UInt32 key = mouse ? dice() % 5 : some[dice() % 11];
+            const auto device = mouse ? Mouse : Keyboard;
+            frame({device(key, 1, 0)}), frame({}), frame({device(key, 1, 0.04f)}), frame({device(key, 0, 0.06f)});
+            State(g_rightCaster) = dice() % 4, State(g_leftCaster) = dice() % 4;
+            g_attacks.clear(), g_equipped.clear(), g_said.clear();
+        }
+    });
+    std::thread saveThread([&] {
+        for (; !over; Sleep(1)) {
+            g_onSave(&g_serialization), ++saves;
+            if (saves % 10 == 0) g_onRevert(&g_serialization), g_recordRead = false, g_onLoad(&g_serialization);
+        }
+    });
+    {
+        std::mt19937 dice(2);
+        const ULONGLONG end = GetTickCount64() + 3000;
+        int pause = g_looks + 200;
+        for (int i = 0; GetTickCount64() < end; i++) {
+            if (i % 40 == 0) {
+                const int next = i / 40 % 4;
+                g_menuNews = [=] {
+                    if (next != 1) g_contexts[1] = next ? 3 : 0;
+                    g_open = next == 0 ? std::set<std::string>{} : std::set<std::string>{next == 3 ? "Loading Menu" : next == 2 ? "InventoryMenu" : "MagicMenu"};
+                    g_highlighted = next == 1 ? 0x12FCD : 0xCDB70;
+                    if (next == 1) g_menuMovie = Movie(), g_contexts[1] = 3;
+                    if (next == 3) g_hudMovie = Movie();
+                };
+            }
+            Menus();
+            g_mouseX = 900 + dice() % 380, g_mouseY = dice() % 700, g_rows[0].text = "Flames";  // the game works on its menus itself
+            if (dice() % 4 == 0) std::this_thread::yield();
+            if (g_looks >= pause) Sleep(8), pause = g_looks + 200;  // no UI tasks for a while
+        }
+        over = true;
+    }
+    keyThread.join(), saveThread.join();
+    printf("  two threads: %d frames of keys, %d UI tasks, %d saves, %d drawings\n", frames.load(), g_looks - looks, saves.load(),
+           g_drawnInAll - drawnBefore);
+    CHECK(frames > 1000 && g_looks - looks > 1000 && saves > 100 && g_drawnInAll - drawnBefore > 300);
+    State(g_rightCaster) = State(g_leftCaster) = 0, g_menuNews = nullptr, Close(), Frames(300), Attacks(), g_equipped.clear();
+    const auto after = keys();
+    CHECK(after.size() >= 12);
+    for (size_t at = 0; at + 12 <= after.size(); at += 12) CHECK(At<UInt32>((void*)&after[at], 4) == 0x12FCD);
+    CHECK((Hud() == "") == after.empty());
+    // the log says which thread does what, once each
+    for (const char* what : {" brings the keys\n", " works on the menus\n"}) CHECK(Logged(what) >= 1);
+    CHECK(Logged("keys come while the menus are being worked on\n") == 1);
+    CopyFileW(L"spots.ini", SpotsFile().c_str(), FALSE);  // the random keys arranged the buttons as well
+
     // the game starts again: another copy of the DLL, which knows nothing but the file
     CopyFileA(args[1], "again.dll", FALSE);
     g_hudMovie = Movie(), start("again.dll");
-    g_recordRead = false, g_onLoad(&g_serialization), Frames(4);
+    g_record = five, g_recordRead = false, g_onLoad(&g_serialization), Frames(4);
     CHECK(Hud() == "Num +,both,Blizzard | Mouse 4,right,Flames | Mouse 5 | 2,left,Flames | 0,Unrelenting Force");
 
-    printf("  %s in a pretend game: %d checks, %d failed\n", "SpellHotkeys.dll", g_checks, g_failed);
+    printf("  %s in a pretend game: %d checks, %d failed\n", "SpellHotkeys.dll", g_checks.load(), g_failed.load());
     return g_failed != 0;
 }
