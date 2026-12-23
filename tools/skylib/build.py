@@ -139,8 +139,8 @@ def install_to_root(archive: Path, game_root: Path, recipe: dict, work_root: Pat
 
 # Recipe "patches": small edits applied right after a mod's archives are installed, on both PCs.
 #   {"copy": "<project-relative file>", "to": "<mod-relative path>"}  adds or replaces a file
+#   {"program": "<mod-relative file>", "find": "<hex>", "replace": "<hex>"}  bytes in a program, same length, exactly once
 #   {"edit": "<mod-relative file>", "find": "<text>", "replace": "<text>"}  the text must occur exactly once
-#   {"bytes": "<mod-relative file>", "find": "<hex>", "replace": "<hex>"}  the same for a program: equal lengths
 # The install stamp records every step and the content of every copied file, so changing a patch
 # reinstalls the mod (and re-patches it) on the next build. A step that no longer fits (a mod update
 # moved the text) stops the build: fix the recipe, never skip it.
@@ -174,39 +174,6 @@ def replace_file(dst: Path, data: bytes) -> None:
     os.replace(tmp, dst)
 
 
-def _swap_bytes(data: bytes, step: dict, old: str, new: str) -> bytes:
-    a, b = bytes.fromhex(step[old]), bytes.fromhex(step[new])
-    if len(a) != len(b):
-        raise RuntimeError(f"{step['bytes']}: find and replace differ in length")
-    if data.count(a) != 1 or b in data:
-        raise RuntimeError(f"{step['bytes']}: the bytes to change occur {data.count(a)} times (must be once), "
-                           f"the new ones {data.count(b)} times (must be none)")
-    return data.replace(a, b)
-
-
-def undo_byte_patches(mod_dir: Path, old: list[dict], new: list[dict]) -> set[str]:
-    """Swap back the old "bytes" steps, and return the files that are now as their archive has them.
-
-    It saves unpacking the archive (Mantella's is 4 GB) for a few bytes. A file that other steps touch too, or
-    that isn't in the state its old steps left it in, is not returned: the caller takes it from the archive."""
-    others = {p.get("to") or p.get("edit") for p in old + new}
-    done = set()
-    for rel in {p["bytes"] for p in old + new if "bytes" in p} - others:
-        try:
-            before = data = (mod_dir / rel).read_bytes()
-            for p in reversed([p for p in old if p.get("bytes") == rel]):
-                data = _swap_bytes(data, p, "replace", "find")
-            check = data
-            for p in (p for p in new if p.get("bytes") == rel):
-                check = _swap_bytes(check, p, "find", "replace")
-            if data != before:
-                replace_file(mod_dir / rel, data)
-        except (OSError, RuntimeError):
-            continue
-        done.add(rel)
-    return done
-
-
 def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> None:
     for p in patches:
         if "copy" in p:
@@ -214,6 +181,12 @@ def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> Non
             dst.parent.mkdir(parents=True, exist_ok=True)
             replace_file(dst, (project / p["copy"]).read_bytes())
             log(f"      patch: added {p['to']}")
+        elif "program" in p:
+            f = mod_dir / p["program"]
+            if not f.is_file():
+                raise RuntimeError(f"patch target {p['program']} is missing")
+            replace_file(f, _swap_bytes(f.read_bytes(), p, "find", "replace"))
+            log(f"      patch: changed bytes in {p['program']}")
         elif "edit" in p:
             f = mod_dir / p["edit"]
             if not f.is_file():
@@ -224,12 +197,6 @@ def apply_patches(mod_dir: Path, patches: list[dict], project: Path, log) -> Non
                 raise RuntimeError(f"{p['edit']}: the text to patch occurs {n} times, not once: {p['find']!r}")
             replace_file(f, text.replace(p["find"], p["replace"]).encode("utf-8"))
             log(f"      patch: edited {p['edit']}")
-        elif "bytes" in p:
-            f = mod_dir / p["bytes"]
-            if not f.is_file():
-                raise RuntimeError(f"patch target {p['bytes']} is missing")
-            replace_file(f, _swap_bytes(f.read_bytes(), p, "find", "replace"))
-            log(f"      patch: changed bytes in {p['bytes']}")
         else:
             raise RuntimeError(f"unknown patch step {p}")
 
@@ -242,15 +209,48 @@ def check_patches(mod_dir: Path, patches: list[dict], project: Path) -> list[str
             dst, src = mod_dir / p["to"], project / p["copy"]
             if not dst.is_file() or not src.is_file() or _sha1_file(dst) != _sha1_file(src):
                 problems.append(f"{p['to']} is missing or differs from {p['copy']}")
+        elif "program" in p:
+            f = mod_dir / p["program"]
+            if not f.is_file() or f.read_bytes().count(bytes.fromhex(p["replace"])) != 1:
+                problems.append(f"{p['program']} lacks its changed bytes")
         elif "edit" in p:
             f = mod_dir / p["edit"]
             if not f.is_file() or p["replace"] not in f.read_bytes().decode("utf-8", "replace"):
                 problems.append(f"{p['edit']} lacks its patched text")
-        elif "bytes" in p:
-            f = mod_dir / p["bytes"]
-            if not f.is_file() or f.read_bytes().count(bytes.fromhex(p["replace"])) != 1:
-                problems.append(f"{p['bytes']} lacks its changed bytes")
     return problems
+
+
+def _swap_bytes(data: bytes, step: dict, old: str, new: str) -> bytes:
+    a, b = bytes.fromhex(step[old]), bytes.fromhex(step[new])
+    if len(a) != len(b):
+        raise RuntimeError(f"{step['program']}: find and replace differ in length")
+    if data.count(a) != 1 or b in data:
+        raise RuntimeError(f"{step['program']}: the bytes to change occur {data.count(a)} times (must be once), "
+                           f"the new ones {data.count(b)} times (must be none)")
+    return data.replace(a, b)
+
+
+def undo_program_patches(mod_dir: Path, old: list[dict], new: list[dict]) -> set[str]:
+    """Swap back the old "program" steps, and return the files that are now as their archive has them.
+
+    It saves unpacking the archive (Mantella's is 4 GB) for a few bytes. A file that other steps touch too, or
+    that isn't in the state its old steps left it in, is not returned: the caller takes it from the archive."""
+    others = {p.get("to") or p.get("edit") for p in old + new}
+    done = set()
+    for rel in {p["program"] for p in old + new if "program" in p} - others:
+        try:
+            before = data = (mod_dir / rel).read_bytes()
+            for p in reversed([p for p in old if p.get("program") == rel]):
+                data = _swap_bytes(data, p, "replace", "find")
+            check = data
+            for p in (p for p in new if p.get("program") == rel):
+                check = _swap_bytes(check, p, "find", "replace")
+            if data != before:
+                replace_file(mod_dir / rel, data)
+        except (OSError, RuntimeError):
+            continue
+        done.add(rel)
+    return done
 
 
 def write_meta(mod_dir: Path, entry: dict, archive_names: list[str]) -> None:

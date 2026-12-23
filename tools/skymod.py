@@ -95,8 +95,8 @@ def _only_patches_changed(old: str | None, want: str) -> list[dict] | None:
 
 def _restore_patched_files(mod_dir: Path, archives: list[dict], old: list[dict], new: list[dict], dl: Path) -> None:
     """Put back the archive's own copy of every file a patch (old or new) touches; remove files it added."""
-    touched = {p.get("to") or p.get("edit") or p.get("bytes") for p in old + new}
-    touched -= bld.undo_byte_patches(mod_dir, old, new)
+    touched = {p.get("to") or p.get("edit") or p.get("program") for p in old + new}
+    touched -= bld.undo_program_patches(mod_dir, old, new)
     if not touched:
         return
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:

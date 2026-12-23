@@ -1,12 +1,13 @@
-"""Test of the Piper patch (the AI voices' 5 second freeze) and of the "bytes" patch step that installs it.
+"""Test of the Piper patch (the AI voices' 5 second freeze) and of the "program" patch step that installs it.
 Run: python -I tools/tests/test_piper_stall.py [project folder with MO2\\mods\\Mantella]
 
 1. The patch step, on throwaway files: apply, check, undo, refuse what doesn't fit.
 2. With Mantella installed: copies of its piper.exe, driven the way Mantella 0.14 does (src/tts/piper.py: stderr is a
    pipe nobody reads). The original must hang after about 16 lines, the patched one must never. Installed files are
-   only read. Takes about 30 seconds.
+   only read. Takes about 40 seconds, longer on a busy PC.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import tempfile
 import threading
 import time
 import wave
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -29,9 +31,10 @@ ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PROJECT
 RECIPE = next(m for m in json.loads((PROJECT / "modlist/install.json").read_text(encoding="utf-8"))["mods"]
               if m.get("id") == "mantella")
 STEPS = RECIPE["patches"]
-REL = STEPS[0]["bytes"]
-LINES = 48        # the original hangs about every 16
-WAIT = 5          # Mantella's own limit. A shorter one also counts lines that are only slow on a busy PC
+REL = STEPS[0]["program"]
+LINES = 36        # the original hangs about every 16
+WAIT = 12         # A hung Piper never finishes a line. A busy PC only makes it slow: 3.7 s seen, and over 5 s for the
+#                   first line after a start, patched or not. (Mantella itself gives up after 5 s.)
 WORDS = ("The road to the city is long and the night is cold, so stay close to the fire.",
          "Have you seen my brother? He went to the mine and never came back.",
          "Keep your blade sharp. There are wolves in the hills again.",
@@ -40,7 +43,7 @@ WORDS = ("The road to the city is long and the night is cold, so stay close to t
 
 def test_patch_step() -> None:
     a, b = "AA0102", "AA0902"
-    step = {"bytes": "x/prog.exe", "find": a, "replace": b}
+    step = {"program": "x/prog.exe", "find": a, "replace": b}
     original = b"head" + bytes.fromhex(a) + b"tail"
     quiet = lambda *_: None
     with tempfile.TemporaryDirectory() as t:
@@ -51,7 +54,7 @@ def test_patch_step() -> None:
         os.link(f, Path(t) / "other-copy.exe")  # MO2 mods can share files with other folders
 
         assert bld.check_patches(mod, [step], PROJECT), "an unpatched file must be reported"
-        assert bld.undo_byte_patches(mod, [], [step]) == {"x/prog.exe"}, "a first patch needs no archive"
+        assert bld.undo_program_patches(mod, [], [step]) == {"x/prog.exe"}, "a first patch needs no archive"
         assert f.read_bytes() == original
         bld.apply_patches(mod, [step], PROJECT, quiet)
         assert f.read_bytes() == b"head" + bytes.fromhex(b) + b"tail"
@@ -70,11 +73,54 @@ def test_patch_step() -> None:
             except RuntimeError as e:
                 assert why in str(e), e
         f.write_bytes(original + original)
-        assert bld.undo_byte_patches(mod, [], [step]) == set(), "bytes that occur twice: take the file from the archive"
+        assert bld.undo_program_patches(mod, [], [step]) == set(), "found twice: take the file from the archive"
         f.write_bytes(b"changed by hand")
-        assert bld.undo_byte_patches(mod, [step], []) == set()
+        assert bld.undo_program_patches(mod, [step], []) == set()
         assert f.read_bytes() == b"changed by hand"
-    print("ok  the bytes patch step: apply, check, undo, shared copies, refusals")
+    print("ok  the program patch step: apply, check, undo, shared copies, refusals")
+
+
+def test_next_to_binary_edit() -> None:
+    """A step that edits a binary file by offset ("edit" with a "bytes" list) in the same recipe or the same file."""
+    old, new = b"compiled script", b"compiled Script"
+    step = {"program": "x/prog.exe", "find": "AA0102", "replace": "AA0902"}
+    edit = {"edit": "Scripts/a.pex", "bytes": [[9, "73", "53"]],
+            "sha256": [hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()]}
+    both = [edit, step]
+    with tempfile.TemporaryDirectory() as t:
+        mod, dl = Path(t) / "mod", Path(t) / "downloads"
+        dl.mkdir()
+        original = {"x/prog.exe": b"head" + bytes.fromhex("AA0102"), "Scripts/a.pex": old}
+        with zipfile.ZipFile(dl / "mod.zip", "w") as z:
+            for name, data in original.items():
+                z.writestr(name, data)
+                (mod / name).parent.mkdir(parents=True)
+                (mod / name).write_bytes(data)
+        now = lambda: {name: (mod / name).read_bytes() for name in original}
+
+        assert bld.undo_program_patches(mod, [], both) == {"x/prog.exe"}, "the other step's file is not ours to undo"
+        assert bld.undo_program_patches(mod, both, []) == set() and now() == original
+        same_file = {**edit, "edit": "x/prog.exe"}
+        assert bld.undo_program_patches(mod, [], [same_file, step]) == set(), "a shared file comes from the archive"
+
+        (mod / "Scripts/a.pex").write_bytes(new)
+        bld.apply_patches(mod, [step], PROJECT, lambda *_: None)
+        scratch, skymod.SCRATCH = skymod.SCRATCH, Path(t)
+        try:
+            skymod._restore_patched_files(mod, [{"file": "mod.zip"}], both, both, dl)
+        finally:
+            skymod.SCRATCH = scratch
+        assert now() == original, "both files must be as in the archive again"
+
+        if hasattr(bld, "edit_bytes"):  # the code that reads the other step (pull request 9)
+            bld.apply_patches(mod, both, PROJECT, lambda *_: None)
+            assert now() == {"x/prog.exe": b"head" + bytes.fromhex("AA0902"), "Scripts/a.pex": new}
+            assert not bld.check_patches(mod, both, PROJECT)
+            (mod / "Scripts/a.pex").write_bytes(old)
+            assert len(bld.check_patches(mod, both, PROJECT)) == 1, "the other step must still be checked"
+            print("ok  next to a binary edit step: undo, restore, apply and check")
+        else:
+            print("ok  next to a binary edit step: undo and restore (its own code isn't in this copy)")
 
 
 class Piper:
@@ -162,7 +208,7 @@ def test_piper() -> None:
             dst = (folder / REL).parent
             shutil.copytree(installed.parent, dst, ignore=shutil.ignore_patterns("models"))
             if not bld.check_patches(folder, STEPS, PROJECT):  # the installed one has the patch already
-                assert bld.undo_byte_patches(folder, STEPS, []) == {REL}
+                assert bld.undo_program_patches(folder, STEPS, []) == {REL}
         bld.apply_patches(copies["patched"], STEPS, PROJECT, lambda *_: None)
         assert not bld.check_patches(copies["patched"], STEPS, PROJECT)
         a, b = ((copies[n] / REL).read_bytes() for n in ("original", "patched"))
@@ -184,5 +230,6 @@ def test_piper() -> None:
 
 if __name__ == "__main__":
     test_patch_step()
+    test_next_to_binary_edit()
     test_piper()
     print("all good")

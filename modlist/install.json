@@ -3366,7 +3366,7 @@
       "runtime": ["Sound/Voice/Mantella.esp/MantellaVoice00/"],
       "patches": [
         {
-          "bytes": "SKSE/Plugins/MantellaSoftware/piper/piper.exe",
+          "program": "SKSE/Plugins/MantellaSoftware/piper/piper.exe",
           "find": "C7867801000002000000C7867C01000006000000",
           "replace": "C7867801000004000000C7867C01000006000000",
           "why": "Piper logs about 250 bytes per spoken line to stderr, a 4096-byte pipe that Mantella never reads, so every 16th line hung for 5 s until Mantella restarted Piper. This sets the default log level (spdlog global_log_level_) from info to err. After a Mantella update run tools/tests/test_piper_stall.py."
