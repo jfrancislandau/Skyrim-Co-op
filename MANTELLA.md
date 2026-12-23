@@ -78,9 +78,10 @@ of the relay: with an older one on either side, only the lines from the PC that 
   listens only to the microphone of the PC it runs on, and each PC's NPCs remember
   only the conversations held there.
 - The mic is **always on** during a conversation (no push-to-talk, by choice).
-  The NPC hears everything you say, chat with the other player included, and
-  answers it. That is why some replies seem off-topic. To talk privately, end
-  the conversation first.
+  The NPC hears everything you say, chat with the other player included. It
+  stays silent when the words are clearly about your world, see
+  [What an NPC answers](#what-an-npc-answers). To talk privately, end the
+  conversation first.
 - It only syncs for NPCs **your client owns**: normally the player who enters an
   area first. If the other player hears nothing for one NPC, both leave, and the
   one who wants to talk goes back in first.
@@ -88,25 +89,71 @@ of the relay: with an older one on either side, only the lines from the PC that 
   NPCs around (`MoveTo`, `Follow`, `TravelTo`...). They desync in co-op. Still on:
   Attack, Barter, Flee, Stand Down, End Conversation.
 
+## What an NPC answers
+
+- **One or two short sentences**, about five seconds. Before December 2026 it was about
+  16 seconds, and 4 in 10 sentences were never heard, because you talked on.
+- **Nothing, when you talk to the other player about your world:** games, screens,
+  Discord, phones, work. The NPC also forgets those words, so they don't turn up later.
+  Talk that could be from Skyrim ("my wife is calling me for dinner") still gets an answer.
+- **A word or two** ("Go on.") to an "uh" or half a sentence.
+- **No attack over an insult.** An NPC attacks only when you hit it or plainly threaten its
+  life. One guard who attacks turns the whole town on you.
+- NPCs know the nine holds, the war and where the Greybeards live, and say so when they
+  don't know something. They still get small things wrong, such as who is related to whom.
+- Before the dragon comes, people in **Helgen** don't know about it. Mantella's own life
+  stories had them mourn the dead on your first morning.
+- Leaving works by walking away or with "goodbye". Any sentence with "bye" in it ends the
+  conversation, also one meant for the other player.
+
 ## Settings (a PC with the voices set up)
 
 `python -I tools\mantella_mirror.py setup-host` wrote these values into
 `Documents\My Games\Mantella\config.ini`. Re-run it any time to put them back.
+When an update changes one of them, **Play** brings it to this PC. A setting you changed
+yourself stays (`config.ini.before-update` is the file as it was).
 `python -I tools\mantella_mirror.py check` checks everything.
 
 | Setting | Value | Why |
 |---|---|---|
 | LLM service | `http://127.0.0.1:11434/v1` (Ollama) | runs on this PC's graphics card, no API key, no cost |
-| Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with an 8K context: 5.4 GB VRAM. With Ollama's default 256K context it took 14.6 GB |
+| Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with a 16K context: 6.1 GB VRAM (8K: 5.8 GB). With 8K, two people with long life stories lose their memories. With Ollama's default 256K context it took 14.6 GB |
 | `llm_params` | `reasoning_effort: none` | with "thinking" on, it took 48 s and returned nothing. Off: first word in 0.1 s |
+| | `temperature: 0.4`, `presence_penalty: 0.5` | the model's own values (1 and 1.5) make it wander off and invent more |
+| | `stop` | ends the answer when its first note says that the words were not for the NPC |
+| Prompts | the project's own | what an NPC is told: see the comments at `PROMPT_SINGLE` in `tools\mantella_mirror.py` |
+| Max sentences per reply | 4, and 6 in a group | short turns. The hidden note counts as one |
+| Speech indicators | empty | with Mantella's default, an NPC who quotes you says only the quoted words |
+| Character file | `coop_helgen.json` | Helgen's people before the dragon, in `Documents\My Games\Mantella\data\Skyrim\character_overrides` |
 | **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the other player never hears it |
 | Lip sync | Lazy | no lip file for the first sentence of each reply (saves ~0.3 s). Set *Enabled* for lip sync on every line |
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
-can change anything except Fast Response Mode. A bigger model gives better
-lore (it once called Maramal "the steward"). Ollama already has `qwen3:14b`
-(about 10 GB), which still fits next to the game's ~7 GB. Measure it first.
+can change anything except Fast Response Mode. `qwen3:14b` was measured on 2026-12-23
+and is not better: 88% of answers without a fault against 90 to 93%, with about twice
+the graphics memory, and it repeats itself more.
+
+Mantella.exe also gets a small fix from the project
+(`modlist\patches\mantella\coop_mantella\chatter.py`): words that an NPC ignored are left
+out of the talk and of its memories. Mantella's window says `Co-op fix on: chatter` when it starts.
+
+### Trying out a change
+
+In the host's project, `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
+jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
+the same fixed rules, so two settings can be compared:
+```powershell
+python -I tools\npc_playtest.py run mine --quick                    # about a minute; asks the model directly, without Mantella
+python -I tools\npc_playtest.py run before --quick --settings old   # the settings until 2026-12-23
+python -I tools\npc_playtest.py score before mine
+python -I tools\npc_playtest.py show mine --faults
+python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
+python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
+```
+Without `--quick` it starts private copies of Mantella.exe (own port, settings and memories;
+your own are not touched). `--settings FILE.json` tries other settings, and
+`log --day 2026-12-22` counts what went wrong in a real session, without showing what was said.
 
 ## Networking
 
