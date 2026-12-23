@@ -5,6 +5,7 @@
 +xLODGen Output
 +SkyUI System Menu Order
 +Spell Hotkeys
++Co-op Quest View
 +STR Behavior Configs
 +Loot Patches
 +Co-op Friend Compass

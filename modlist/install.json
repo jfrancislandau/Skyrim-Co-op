@@ -58,6 +58,15 @@
           "edit": "SkyrimTogetherReborn/UI/index.html",
           "find": "<script src=\"runtime.js\" type=\"module\"></script>",
           "replace": "<script src=\"coop-autojoin.js\"></script><script src=\"runtime.js\" type=\"module\"></script>"
+        },
+        {
+          "copy": "modlist/patches/str-quest-view/coop-quest-view.js",
+          "to": "SkyrimTogetherReborn/UI/coop-quest-view.js"
+        },
+        {
+          "edit": "SkyrimTogetherReborn/UI/index.html",
+          "find": "<script src=\"polyfills.js\" type=\"module\"></script>",
+          "replace": "<script src=\"coop-quest-view.js\"></script><script src=\"polyfills.js\" type=\"module\"></script>"
         }
       ],
       "post_install": "patches: the co-op auto-join script (rejoin the last server after a load or a drop, keep everyone in one party). After an STR update, check the index.html edit still applies and test that a dropped client rejoins by itself."
@@ -3564,6 +3573,13 @@
       "generated": true,
       "enabled": true,
       "tool": "python -I tools/spell_hotkeys.py --check (our own SKSE DLL, source in tools/spell-hotkeys; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game or SkyUI update."
+    },
+    {
+      "id": "coop-quest-view",
+      "mo2_name": "Co-op Quest View",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/quest_view.py --check (our own SKSE DLL, source in tools/quest-view; tests it, builds twice and compares). Only for game 1.6.1170: rebuild after a game update, or if STR Plugin Messaging API changes its interface version. The panel that shows the quests is a patch in the Skyrim Together Reborn recipe (modlist/patches/str-quest-view); offline test: node tools/tests/coop-quest-view.test.js."
     },
     {
       "id": "xlodgen-output",

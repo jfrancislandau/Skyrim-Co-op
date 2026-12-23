@@ -136,6 +136,26 @@ Further apart than that, use these:
 - **F2 > Player Manager > Teleport to player.**
 - **Compass Navigation Overhaul** shows that shared waypoint on the compass, with its name and distance.
 
+## Seeing which quests you are on
+
+The party leader's open quests, with what to do next, show on the other player's screen (top right):
+- **For 15 seconds** after you join, and each time the leader gets a new objective.
+- **The whole list** while you have the Skyrim Together menu open (**F2**). Quests with a small diamond are the ones the
+  leader has ticked in the journal.
+- **All the time**, if you click **Keep on screen** under that list. It then shows the first three.
+
+The leader's own screen doesn't change. If leadership moves to the other player, so does the list.
+
+**Your own journal can still look different, and that's normal.** Skyrim Together passes on a quest step at the moment it
+happens, to whoever is in the party right then. It never catches up on what came before, and it leaves out everything
+under *Miscellaneous*. So go by the list on the screen, and:
+- Start new quests while you are both connected. Then the later steps reach both journals.
+- Don't fix a journal with console commands (`setstage`). A step also moves people, opens doors and hands out items, and
+  doing that out of order can break the quest in your save.
+
+This is the generated **Co-op Quest View** mod plus a script in Skyrim Together's menu. It only shows text: it never
+changes a quest or a save.
+
 ## What each wish became
 
 | Wish | Status |
@@ -151,6 +171,7 @@ Further apart than that, use these:
 | Movement | True Directional Movement (has an official STR sync config), TK Dodge, Leviathan sprint animation |
 | Pretty combat | BFCO + SCAR + Elden Rim movesets + Precision + Simple Timed Block |
 | See each other on map | Co-op Friend Compass: friends near you are on the compass and map, and where you last saw them when they are further away. See [Seeing each other](#seeing-each-other). |
+| See what quests we are on | Co-op Quest View: the leader's quests and next steps on the other player's screen. See [Seeing which quests you are on](#seeing-which-quests-you-are-on). |
 | BethINI | Settings written for your 4K/4090; BethINI Pie can fine-tune per player |
 | Engine fixes | Bug Fixes SSE, Engine Fixes 7, Scrambled Bugs, po3 Tweaks, USSEP 4.3.9c |
 | More items / loot | WACCF, Heavy Armory, Immersive Armors, Armor Variants Expansion, Zim's Artifacts, Open World Loot, Rich Skyrim Merchants (2x merchant gold). The **Loot Patches** mod merges every mod's leveled lists, so the new items actually drop, and routes them through OWL's loot tables (`tools\loot_patches.py`) |
