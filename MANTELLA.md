@@ -112,6 +112,8 @@ of the relay: with an older one on either side, only the lines from the PC that 
 - After a conversation Mantella writes down what the NPC remembers, which takes some seconds.
   Cast the spell on somebody in that time and you see *"One moment: the last conversation is
   still being saved."* Yours then starts by itself.
+- **Take your time to answer.** Each half minute of silence the game tells Mantella again
+  what is around you. The NPC still hears what happened meanwhile, not only who walked past.
 - To change the distance: in the game's Mod Configuration menu, **Mantella > General >
   Trigger Distance**. That is the start distance in meters, and a conversation lasts until one
   and a half times as far. Mantella's own default of 20 means 8 here, so for 20 m choose 19
@@ -132,7 +134,9 @@ Mantella's window says `Co-op fix on: proximity` when it starts.
 Mantella.exe keeps running when the game closes, and the next game would use it again as it
 is, without what an update changed. So **Play** closes one that is left over, and so does the
 Skyrim Co-op window after the game (`mantella_mirror.py backend`, log in
-`.work\after-game.log`).
+`.work\after-game.log`). If the NPC's memories are still being saved, Play waits for that, up to
+2 minutes, and the window says so. If Mantella never gets done, it is closed all the same, and
+the log says that the NPC may not remember that conversation.
 
 ## Settings (a PC with the voices set up)
 
@@ -233,7 +237,8 @@ inside Mantella's voice folder.
 - **Conversations only near the NPC (2026-12-23):**
   - Tested without the game: the scripts in a pretend game (start distance, a few
     steps back, walking away, another place, a group, a refused cast with somebody
-    else near, a cast while the last conversation is being saved), and the fix to
+    else near, a cast while the last conversation is being saved, what happens around
+    you while you are silent), and the fix to
     Mantella.exe against stand-ins for its parts.
   - Tested with the real Mantella.exe, on separate copies, with typed words instead
     of the mic: the fix loads, a conversation ends at once also while the NPC is

@@ -93,6 +93,17 @@ def _only_patches_changed(old: str | None, want: str) -> list[dict] | None:
     return next((i[1] for i in o if is_patch(i)), [])
 
 
+UNFINISHED = {"unfinished": True}
+
+
+def _unfinished(want_items: list, old_patches: list[dict]) -> str:
+    """The stamp while a mod is patched again. It never equals a wanted one, so a build that fails or is stopped halfway
+    is repeated even if the recipe goes back to the old patches, and it names every file that may have been touched."""
+    steps = next((i[1] for i in want_items if i[0] == "patches"), [])
+    kept = [p for p in old_patches if p != UNFINISHED and p not in steps]
+    return json.dumps([i for i in want_items if i[0] != "patches"] + [["patches", [*kept, *steps, UNFINISHED]]], sort_keys=True)
+
+
 def _restore_patched_files(mod_dir: Path, archives: list[dict], patches: list[dict], dl: Path) -> None:
     """Put back the archive's own copy of every file a patch (old or new) touches; remove files it added."""
     touched = {p.get("to") or p.get("edit") for p in patches} - {None}
@@ -166,9 +177,11 @@ def cmd_build(a):
                     # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
                     # would fail halfway while anything runs from it (STR leaves TPProcess.exe helpers behind).
                     print(f"  re-patching {name} (archives unchanged)")
+                    bld.replace_file(stamp, _unfinished(want_items, old_patches).encode("utf-8"))
                     _restore_patched_files(mod_dir, archives, old_patches + patches, dl)
                 else:
                     print(f"  installing {name}")
+                    stamp.unlink(missing_ok=True)   # half of it is gone from here on: nothing may take it for complete
                     if mod_dir.exists():
                         shutil.rmtree(mod_dir)
                     mod_dir.mkdir(parents=True)
@@ -186,8 +199,6 @@ def cmd_build(a):
                 failed.append(f"{e['id']}: {'not patched again' if old_patches is not None and not a.force else 'not installed'}, "
                               f"and retried next build: {exc}")
                 installed = patched = False
-                if old_patches is None or a.force:
-                    stamp.unlink(missing_ok=True)   # half of it is gone: the next build must not take it for complete
             if patches and installed:
                 try:
                     bld.apply_patches(mod_dir, patches, PROJECT, print)
@@ -196,7 +207,7 @@ def cmd_build(a):
                     patched = False
             if installed:
                 bld.write_meta(mod_dir, e, [x["file"] for x in archives])
-            if patched:  # no stamp: the next build reinstalls and patches again
+            if patched:  # otherwise the next build patches it again, or reinstalls it where there is no stamp
                 stamp.write_text(want, encoding="utf-8")
         if not mod_dir.exists() or not any(p.name not in ("meta.ini", ".skymod-stamp") for p in mod_dir.iterdir()):
             continue  # root-only entry (e.g. a preloader): nothing to enable in MO2

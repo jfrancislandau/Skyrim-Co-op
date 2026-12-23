@@ -233,7 +233,8 @@ def backend(root: Path) -> None:
 
 
 FAKE_MANTELLA = '''
-"""Mantella.exe as the game leaves it behind: Mantella.exe <this file> <port> <seconds to save>. It starts a Piper too."""
+"""Mantella.exe as the game leaves it behind: Mantella.exe <this file> <port> <seconds to save>. It starts a Piper too.
+Like the real one it answers the first "end" once it has saved, and others until then at once. Below 0: it answers nothing."""
 import http.server, json, pathlib, subprocess, sys, threading, time
 port, saving = int(sys.argv[2]), float(sys.argv[3])
 here = pathlib.Path(sys.argv[1])
@@ -245,11 +246,18 @@ class Server(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["mantella_request_type"]
         assert asked == "mantella_end_conversation"
-        done = time.monotonic() - state.setdefault("since", time.monotonic()) >= saving
+        first = "since" not in state
+        since = state.setdefault("since", time.monotonic())
+        if first or saving < 0:
+            time.sleep(saving if saving >= 0 else 999)
+        done = time.monotonic() - since >= saving
         if done:
             (here / f"saved {port}").touch()
         body = json.dumps({"mantella_reply_type": asked if done else "mantella_init_completed"}).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        try:
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        except OSError:
+            pass   # nobody waits for this answer any more
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Server)
 (here / f"ready {port}").touch()
@@ -275,7 +283,7 @@ def leftover(root: Path) -> None:
     spec.loader.exec_module(m)
     games = []
     m.procs.running = lambda names=None: games
-    ports = [free_port() for _ in range(3)]
+    ports = [free_port() for _ in range(5)]
 
     def run(exe: Path, port: int, saving: float) -> subprocess.Popen:
         p = subprocess.Popen([str(exe / "Mantella.exe"), str(d / "fake.py"), str(d), str(port), str(saving), str(piper)],
@@ -305,13 +313,16 @@ def leftover(root: Path) -> None:
     out = backend("--after-game")
     assert f"closed the Mantella.exe of an earlier game (pid {ours.pid}, {mine[0]})" in out and "ready" not in out, out
     assert ours.wait(5) == 1 and (d / f"saved {ports[1]}").exists(), "closed once the memories were written"
-    ours = run(soft, ports[2], 999)   # it never gets done, or an older Mantella that waits for your words
-    (d / "config.ini").write_text(f"[Other]\nport = {ports[2]}\n")
-    long, m.finish_conversation = m.finish_conversation, lambda seconds: long(seconds / 20)
-    t = time.monotonic()
-    out = backend()   # Play
-    assert "closed the Mantella.exe" in out and "Mantella.exe is ready on this PC" in out and time.monotonic() - t < 5, out
-    assert ours.wait(5) == 1
+    m.ASK_WAIT, m.PLAY_WAIT = 0.3, 1.0
+    for port, saving, m.SAVING_WAIT, lost in ((ports[2], 3.0, 60, False),   # Play waits longer while it is saving
+                                              (ports[3], 999, 2, True),     # but not for ever
+                                              (ports[4], -1, 60, True)):    # an older Mantella that waits for your words
+        ours = run(soft, port, saving)
+        (d / "config.ini").write_text(f"[Other]\nport = {port}\n")
+        t = time.monotonic()
+        out = backend()   # Play
+        assert "closed the Mantella.exe" in out and "Mantella.exe is ready on this PC" in out and time.monotonic() - t < 15, out
+        assert ours.wait(5) == 1 and (d / f"saved {port}").exists() is not lost and ("had not finished saving" in out) is lost, (port, out)
     assert backend("--after-game") == "", "nothing left: nothing to say"
     assert backend("--after-game", "--dry-run", "--log", str(d / "log.txt")) == "" and (d / "log.txt").exists()
     # by who started it, not by number: Windows soon gives a closed program's number to another one
@@ -393,12 +404,15 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="mirror-test-"))
     try:
         with ThreadPoolExecutor(4) as pool:
-            tests = [one_mantella, both_mantellas, held_line, saved_and_refused, backend, leftover] + ([older_versions] if OLD else [])
+            tests = [one_mantella, both_mantellas, held_line, saved_and_refused, backend] + ([older_versions] if OLD else [])
             for f in [pool.submit(t, root) for t in tests]:
                 f.result()
+        leftover(root)       # these two read what is printed, by anyone: nothing may run beside them
         voices_setup(root)
     finally:
-        stop(*[p for p in procs if p.poll() is None])
+        for p in procs:
+            if p.poll() is None:   # with what it started: a stand-in Piper would keep the folder
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=0x08000000)
         shutil.rmtree(root, ignore_errors=True)
     print("all passed")
     return 0

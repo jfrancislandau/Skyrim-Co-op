@@ -1,7 +1,8 @@
 """Offline test of `skymod.py build` for a mod with recipe patches: python -I tools/tests/test_repatch.py
 
 A throwaway project with small archives: new patches fetch only the files they touch from the archive, whatever folder
-the mod's files are in, and a full disk is one failed mod instead of a traceback. Needs 7-Zip, like the build itself.
+the mod's files are in, a full disk is one failed mod instead of a traceback, and a build that failed or was stopped
+halfway is never taken for complete. Needs 7-Zip, like the build itself.
 """
 from __future__ import annotations
 
@@ -105,6 +106,52 @@ def main() -> int:
         assert code == 1 and "[ERROR] mod: not installed, and retried next build" in out, out
         assert p.build(EDIT)[0] == 0 and p.files()[PAGE] == "new page" and p.files()["UI/more.html"] == "more"
         print("ok - a full disk is one failed mod, retried by the next build")
+
+        # the new patches fail, or the build is closed halfway, and the recipe goes back to the old ones
+        p = Project(tmp / "back", plain)
+        assert p.build(EDIT, COPY)[0] == 0
+        good, stamp = p.files(), p.mod / ".skymod-stamp"
+        listed = stamp.read_text()
+        broken = {"edit": PAGE, "find": "not there", "replace": "x"}
+        other = {"copy": "ours.js", "to": "UI/other.js"}
+        for _ in range(2):   # also when it fails twice in a row
+            code, out = p.build(other, broken)
+            assert code == 1 and "patch failed" in out and p.files() != good, out
+        code, out = p.build(EDIT, COPY)
+        assert code == 0 and p.files() == good and stamp.read_text() == listed, (out, p.files())
+        assert p.build(EDIT, COPY)[1] == "enabled mods: 1\n", "and then there is nothing to do"
+
+        class Killed(BaseException):
+            pass
+
+        def killed(*_a):
+            raise Killed
+        for step in ("apply_patches", "replace_file"):   # after the files were put back; while they are
+            real, calls = getattr(bld, step), []
+
+            def stop_at_the_second(*a):
+                calls.append(a)
+                return real(*a) if step == "replace_file" and len(calls) < 3 else killed()
+            setattr(bld, step, stop_at_the_second)
+            try:
+                p.build(other)
+                raise AssertionError("not stopped")
+            except Killed:
+                pass
+            finally:
+                setattr(bld, step, real)
+            assert p.files() != good, "it was in the middle of it"
+            code, out = p.build(EDIT, COPY)
+            assert code == 0 and p.files() == good and stamp.read_text() == listed, (step, out, p.files())
+        real, bld.install_archive = bld.install_archive, killed   # the same while a new version is installed
+        archive, p.archive = p.archive, {**p.archive, "exclude": ["*.txt"]}
+        try:
+            p.build(EDIT, COPY)
+        except Killed:
+            pass
+        bld.install_archive, p.archive = real, archive
+        assert p.files() != good and p.build(EDIT, COPY)[0] == 0 and p.files() == good
+        print("ok - a build that failed or was stopped halfway is repeated, also when the recipe goes back")
     print("all passed")
     return 0
 

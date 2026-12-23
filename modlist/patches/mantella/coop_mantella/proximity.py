@@ -12,6 +12,8 @@ afterwards nothing closed the microphone: it went on listening until the next co
   it again by itself with the next request
 - after 30 seconds of silence the waiting request gets Mantella's normal reply with nothing to say, and the game asks
   again at once. A game that has loaded a save from before the conversation doesn't ask, and then the microphone closes
+- each time the game asks, Mantella notes who is near if that has changed, and the NPC gets only the last 5 events with
+  your next words. So after a silence only the newest of these notes stays, or they would push out what really happened
 - the Co-op Mantella Range mod can ask whether the last conversation is still being saved
 """
 import asyncio
@@ -34,6 +36,7 @@ NOTHING_TO_SAY = {"mantella_reply_type": "mantella_npc_talk"}  # what Mantella r
 QUESTION, SAVING = "coop_question", "coop_saving"   # see CoopMantellaRange.psc
 QUIET_SECONDS = 30.0
 GONE_SECONDS = 0.5   # how often to look whether the game is still there
+NEARBY = "Characters nearby"   # how Mantella's notes about who is near begin (context.py)
 
 log = logging.getLogger("Mantella")
 
@@ -88,6 +91,13 @@ class Body:
         return self.data
 
 
+def forget_passers_by(events: list) -> None:
+    """Of Mantella's notes about who is near, keep only the newest; everything else stays, in order."""
+    notes = [i for i, e in enumerate(events) if e.startswith(NEARBY)]
+    for i in reversed(notes[:-1]):
+        del events[i]
+
+
 def close_mic(stt) -> None:
     stt.stop_listening()   # does nothing if it is closed
     stt._current_transcription = ""
@@ -99,6 +109,7 @@ def apply() -> None:
     route = next(r for r in routes if getattr(r, "path", None) == "/mantella")
     handler = route.endpoint
     made, spoken, finish = Transcriber.__init__, Transcriber.has_player_spoken.fget, Conversation.end
+    listen = Conversation.process_player_input
     mic = []   # Mantella's one Transcriber, once there is one
     game = ThreadPoolExecutor(1, "game")
     numbers = itertools.count(1)
@@ -115,6 +126,13 @@ def apply() -> None:
     def has_player_spoken(self) -> bool:
         check_left()
         return spoken(self)
+
+    def process_player_input(self, *args, **kwargs):
+        try:
+            return listen(self, *args, **kwargs)
+        except Silence:
+            forget_passers_by(self.context.get_context_ingame_events())
+            raise
 
     def end(self, *args, **kwargs):
         if self.stt:
@@ -174,6 +192,7 @@ def apply() -> None:
     Transcriber.__init__ = init
     Transcriber.has_player_spoken = property(has_player_spoken)
     Conversation.end = end
+    Conversation.process_player_input = process_player_input
     place = routes.index(route)
     coop_mantella.app.post("/mantella")(mantella)
     routes[place] = routes.pop()

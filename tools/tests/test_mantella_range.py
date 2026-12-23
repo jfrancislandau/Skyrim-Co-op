@@ -44,19 +44,20 @@ class Conversation:
         self.game, self.repository, self.playerref = game, Repository(), Actor("Me", 0.0)
         self.running, self.people, self.ends = False, [], 0
         self.saving, self.started = False, []   # Mantella.exe's side: writing the memories; the conversations it was asked for
+        self.takes, self.stopped_at = 0.0, 0.0  # seconds that the quest takes to stop. Until then it neither runs nor starts
 
     def start(self):
-        self.running = True
-        return True
+        self.running = self.isstopped() or self.running
+        return self.running
 
     def stop(self):
-        self.running = False
+        self.running, self.stopped_at = False, self.game.now + self.takes
 
     def isrunning(self):
         return self.running
 
     def isstopped(self):
-        return not self.running
+        return not self.running and self.game.now >= self.stopped_at
 
     def startconversation(self, actors):
         assert self.running and not self.people and not self.saving, "one at a time"
@@ -92,7 +93,8 @@ class Conversation:
         self.cleanupconversation()
 
     def cleanupconversation(self):
-        self.running, self.people = False, []
+        self.stop()
+        self.people = []
         self.game.said.append("Conversation ended.")
 
 
@@ -206,6 +208,7 @@ class Game:
         self.now, self.next_update, self.said = 0.0, None, []
         self.waiting = []   # scripts that wait: (until when, a number to keep them in order, the generator)
         self.number, self.dicts, self.listens, self.nearby, self.plugin, self.answers = 0, [None], None, [], True, True
+        self.lag = 0.0   # seconds that Mantella's listener comes late: the game runs scripts when it has time for them
         self.talk = Conversation(self)
         self.me = self.talk.playerref
         self.watch = Script(self, PEX["CoopMantellaRange"], {"Conversation": self.talk})
@@ -258,7 +261,7 @@ class Game:
 
     def listener(self):
         """OnSpellCast in MantellaListenerScript.psc: a second later, talk to whoever is near if nobody was hit."""
-        yield 1.0
+        yield 1.0 + self.lag
         if not self.talk.running:
             near = [n for n in self.nearby if n.meters <= self.talk.repository.radiantdistance]
             if near:
@@ -369,6 +372,19 @@ def test_refused_cast_starts_nothing():
     assert not g.talk.running and not g.talk.people and g.said[-1] == "Conversation ended."
 
 
+def test_refused_cast_on_a_slow_pc():
+    far, near = Actor("Lydia", 30.0), Actor("Nazeem", 3.0)
+    g = Game()
+    g.nearby, g.lag = [near], 1.3
+    g.cast_on(far)
+    g.wait(3)
+    assert not g.talk.started and not g.talk.running, "Mantella's own look around comes late, and still finds a conversation"
+    g.lag = 0.0
+    g.cast_on(None)   # three seconds after the refusal a cast at nobody works as ever
+    g.wait(2)
+    assert g.talk.started == [["Nazeem"]]
+
+
 def test_refused_while_the_last_one_ends():
     far, near = Actor("Lydia", 30.0), Actor("Nazeem", 3.0)
     g = talking(near)
@@ -410,6 +426,22 @@ def test_cast_while_saving():
     g.talk.saved()
     g.wait(3)
     assert len(g.talk.started) == 3 and g.said[-1] == "Ysolda is too far away to talk to."
+    b.meters = 2.0
+    g = talking(a)
+    g.talk.takes = 0.35   # the quest doesn't run any more, but it can't start again yet
+    g.talk.endconversation()
+    g.cast_on(b)
+    g.wait(3)
+    g.talk.saved()
+    g.wait(3)
+    assert g.talk.started == [["Lydia"], ["Ysolda"]] and g.talk.running and g.talk.people == [g.me, b]
+    g.talk.takes = 60.0   # nor within the 30 seconds that the cast waits
+    g.talk.endconversation()
+    g.cast_on(a)
+    g.wait(3)
+    g.talk.saved()
+    g.wait(40)
+    assert len(g.talk.started) == 2 and g.said[-1] == "Still saving the last conversation. Try again in a moment."
 
 
 def test_mantella_without_the_fix():

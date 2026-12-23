@@ -891,21 +891,31 @@ def set_backend(own: bool) -> None:
         hide_backend()
 
 
-def finish_conversation(seconds: float) -> None:
-    """Have Mantella write the NPC's memories of a conversation that the game left open, and wait for that."""
+ASK_WAIT = 5       # seconds for one answer from Mantella
+PLAY_WAIT = 20     # before Play, when Mantella answers nothing at all
+SAVING_WAIT = 120  # after the game, and as long as Mantella answers that it is still saving
+
+
+def finish_conversation(seconds: float) -> bool:
+    """Have Mantella write the NPC's memories of a conversation that the game left open, and wait for that: so many seconds
+    for an answer, longer while it answers that it is still writing. False if it didn't get done."""
     port = read_mantella_config().get("Other", {}).get("port", "4999")
     body = json.dumps({"mantella_request_type": "mantella_end_conversation"}).encode()
     ask = urllib.request.Request(f"http://127.0.0.1:{port}/mantella", body, {"Content-Type": "application/json"})
-    end = time.monotonic() + seconds
-    while (left := end - time.monotonic()) > 0:
+    start = time.monotonic()
+    while (left := start + seconds - time.monotonic()) > 0 and not procs.running():
         try:
-            with urllib.request.urlopen(ask, timeout=left) as r:
+            with urllib.request.urlopen(ask, timeout=min(left, ASK_WAIT)) as r:
                 reply = json.load(r)
-        except (OSError, ValueError, http.client.HTTPException):
-            return   # it doesn't answer, or not in time
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            if isinstance(getattr(e, "reason", e), TimeoutError):
+                continue   # busy with it, or it hangs: the next question tells
+            return True   # its server isn't up, so no conversation is either
         if not isinstance(reply, dict) or reply.get("mantella_reply_type") != "mantella_init_completed":
-            return   # done, or there was nothing to write
-        time.sleep(0.5)   # it is writing them already
+            return True   # done, or there was nothing to write
+        seconds = max(seconds, SAVING_WAIT)   # it is writing them already
+        time.sleep(0.5)
+    return False
 
 
 def stop_mantella(seconds: float, dry_run: bool = False) -> None:
@@ -913,14 +923,15 @@ def stop_mantella(seconds: float, dry_run: bool = False) -> None:
     next game would use it again as it is, without what an update changed."""
     if not procs.close_mantella(MOD_DIR, dry_run=True):
         return
-    if not procs.running() and not dry_run:
-        finish_conversation(seconds)
+    saved = dry_run or finish_conversation(seconds)
     if procs.running():   # also when it has started in the meantime
         print("a game runs: Mantella.exe is left alone")
         return
     closed = procs.close_mantella(MOD_DIR, dry_run)
     if closed:
         print(f"{'would close' if dry_run else 'closed'} the Mantella.exe of an earlier game (pid {', '.join(map(str, closed))})")
+        if not saved:
+            print("it had not finished saving: the NPC may not remember the last conversation, or not all of it")
 
 
 def cmd_backend(a) -> int:
@@ -937,8 +948,8 @@ def cmd_backend(a) -> int:
 def prepare_backend(a) -> int:
     """Before every game start: an update that reinstalls Mantella brings Mantella.exe back, also where it can't work."""
     try:
-        # the person waits for the game to start, so not long; the launcher gives this command 30 seconds
-        stop_mantella(120 if a.after_game else 20, a.dry_run)
+        # the person waits for the game to start: longer only while Mantella says that it is saving
+        stop_mantella(SAVING_WAIT if a.after_game else PLAY_WAIT, a.dry_run)
     except OSError as e:
         print(f"Could not close the Mantella.exe of an earlier game: {e}")
     if a.after_game or a.dry_run:

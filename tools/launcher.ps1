@@ -46,6 +46,9 @@ Runs under Windows PowerShell 5.1; keep this file ASCII-only (5.1 reads files wi
 #>
 param([string]$Snapshot, [string]$TestGameExe)
 $ErrorActionPreference = 'Stop'
+# Claude's shell sets this, and a launcher opened from there hands it on to the game and Mantella.exe. cmd then no longer
+# finds FaceFXWrapper.exe in its own folder, so every AI line comes without its lip file (2026-12-22).
+Remove-Item -LiteralPath Env:\NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
 $Root = Split-Path -Parent $PSScriptRoot
 $Work = Join-Path $Root '.work'
 $LauncherPath = $PSCommandPath
@@ -169,7 +172,7 @@ function Get-Python {
     return 'python'
 }
 
-$ui = @{ job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null
+$ui = @{ job = $null; jobRestart = $false; sourceSame = $null; proc = $null; procKind = $null; procStart = $null; check = $null; checkAt = [datetime]::MinValue; checkData = $null; logs = $null; preparing = $false
     available = $false; matches = $false; installed = $false; keepNote = $false; inTick = $false; tick = 0
     tray = $false; gameSeen = $false; gameStart = $null; launchedAt = $null; gameGone = 0; exiting = $false
     hosting = $false; trayText = $null; trayLevel = $null; seen = $null; relayRun = 0; availSeen = $null; balloon = $null; balloonZip = $null; promoteTries = 0 }
@@ -439,10 +442,11 @@ function Show-SourceCheck {
 
 function Update-Buttons {
     $game = (Get-Game).Count -gt 0
-    $busy = [bool]$ui.proc -or [bool]$ui.job
+    $busy = [bool]$ui.proc -or [bool]$ui.job -or $ui.preparing
     $launching = -not $game -and (Test-Launching)
     if ($game) { $btnPlay.Text = 'Skyrim is running' }
     elseif ($launching) { $btnPlay.Text = 'Starting Skyrim ...' }
+    elseif ($ui.preparing) { $btnPlay.Text = 'Getting ready ...' }
     elseif ($ui.job) { $btnPlay.Text = 'Starting the server ...' }
     else { $btnPlay.Text = 'Play' }
     $free = -not $busy -and -not $game -and -not $launching
@@ -574,9 +578,22 @@ function Initialize-Voice([string]$Mode) {
         $si.RedirectStandardError = $true
         $p = [System.Diagnostics.Process]::Start($si)
         $err = $p.StandardError.ReadToEndAsync()
-        $out = $p.StandardOutput.ReadToEnd()
-        [void]$p.WaitForExit(30000)
-        Write-AfterLog ('before Play: ' + ($out + $err.Result).Trim())
+        $out = $p.StandardOutput.ReadToEndAsync()
+        # Usually well under a second. Longer only when an earlier game's Mantella.exe hasn't saved its last conversation yet:
+        # then say so and keep the window alive, but let nobody click in it.
+        if (-not $p.WaitForExit(2000)) {
+            try {
+                $ui.preparing = $true
+                $form.Enabled = $false
+                Update-Buttons
+                do {
+                    $lblNote.Text = 'Finishing your last conversation with an NPC first (up to 2 minutes) ...'
+                    [System.Windows.Forms.Application]::DoEvents()
+                } until ($p.WaitForExit(100))
+            } finally { $ui.preparing = $false; $form.Enabled = $true }
+        }
+        $p.WaitForExit()
+        Write-AfterLog ('before Play: ' + ($out.Result + $err.Result).Trim())
         if ($p.ExitCode -ne 0) { $warn = 'Mantella.exe is not ready on this PC (see .work\after-game.log).' }
     } catch {
         Write-AfterLog "before Play: the Mantella.exe step failed: $($_.Exception.Message)"
@@ -607,7 +624,7 @@ function Start-Relay([string]$Mode) {
 
 function Start-Game([string]$Mode) {
     if ((Get-Game).Count -gt 0) { return }
-    $lblNote.Text = 'Getting ready ...'   # some seconds if the last conversation with an NPC is still being saved
+    $lblNote.Text = 'Getting ready ...'
     $lblNote.Refresh()
     Close-Helpers
     $voiceWarn = Initialize-Voice $Mode

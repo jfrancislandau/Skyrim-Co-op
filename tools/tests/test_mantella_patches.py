@@ -69,9 +69,32 @@ class Transcriber:
         return words
 
 
+class Context:
+    """The part of context.py and conversation.py that collects what happens in the game until you say something."""
+
+    def __init__(self):
+        self.pending, self.near = [], set()
+
+    def update_context(self, nearby, happened):
+        if nearby and set(nearby) != self.near:
+            self.pending.append("Characters nearby (from nearest to furthest): " + ", ".join(nearby))
+            self.near = set(nearby)
+        self.pending.extend(happened)
+
+    def get_context_ingame_events(self):
+        return self.pending
+
+
 class Conversation:
     def __init__(self, stt, events):
-        self.stt, self.events = stt, events
+        self.stt, self.events, self.context = stt, events, Context()
+
+    def process_player_input(self, player_text):
+        self.stt.start_listening()
+        words = self.stt.get_latest_transcription()
+        told = self.context.pending[-5:]   # max_count_events
+        self.context.pending.clear()
+        return {"heard": words, **({"events": told} if told else {})}
 
     def end(self, end_timestamp=None):
         self.events.append(f"summary, mic {'open' if self.stt.is_listening else 'closed'}")
@@ -109,8 +132,8 @@ class Mantella:
                 self.stt = self.stt or Transcriber()
                 self.talk = Conversation(self.stt, self.events)
             elif kind == "player_input":
-                self.stt.start_listening()
-                return {"heard": self.stt.get_latest_transcription()}
+                self.talk.context.update_context(data.get("nearby"), data.get("happened", []))
+                return self.talk.process_player_input("")
             elif kind == "continue_conversation":
                 if self.stt.has_player_spoken:
                     return {"interrupted": True}
@@ -145,12 +168,12 @@ threading.Thread(target=loop.run_forever, daemon=True).start()
 logging.getLogger("Mantella").addHandler(logging.NullHandler())
 logging.getLogger("Mantella").propagate = False
 IGNORED = {"mantella_reply_type": "mantella_init_completed"}
-ORIGINAL = (Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end)
+ORIGINAL = (Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end, Conversation.process_player_input)
 
 
 def start(folder: Path = PATCHES) -> Mantella:
     """Mantella as the exe starts it: gradio imports the loader, then Mantella starts its web server."""
-    Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end = ORIGINAL
+    Transcriber.__init__, Transcriber.has_player_spoken, Conversation.end, Conversation.process_player_input = ORIGINAL
     for name in [n for n in sys.modules if n.split(".")[0] == "coop_mantella"]:
         del sys.modules[name]
     sys.modules["uvicorn"].run = lambda app, **kw: ran.append((app, kw))
@@ -235,7 +258,8 @@ def test_game_closes_while_the_npc_waits():
     until(lambda: m.talk is None)
     assert words() == IGNORED and not m.stt.is_listening
     assert m.events[-1] == "summary, mic closed", "the NPC keeps the memory"
-    assert m.ask("end_conversation")() == {"mantella_reply_type": "mantella_end_conversation"}, "the launcher asks this before it closes Mantella"
+    # the launcher asks this before it closes Mantella, until the memory is written: then it gets another reply than IGNORED
+    until(lambda: m.ask("end_conversation")() == {"mantella_reply_type": "mantella_end_conversation"})
 
 
 def test_new_conversation_ends_the_wait_of_the_old_one():
@@ -270,6 +294,35 @@ def test_silence_asks_the_game_again():
     assert m.ask("player_input")() == {"mantella_reply_type": "mantella_npc_talk"}
     until(lambda: not m.stt.is_listening)   # another save was loaded: the game asks nothing any more
     assert m.talk, "a game that was only paused goes on where it was"
+
+
+def test_a_new_game_ends_the_wait_of_the_old_one():
+    m, words = waiting_for_words()
+    t = time.monotonic()
+    assert m.ask("initialize")() == {"mantella_reply_type": "mantella_initialize"}, "the game was started again; nobody is talked to yet"
+    assert words() == IGNORED and time.monotonic() - t < 1.0
+
+
+def test_silence_keeps_what_happened():
+    m = start()
+    sys.modules["coop_mantella.proximity"].QUIET_SECONDS = 0.2
+    m.ask("start_conversation")()
+    streets = [["Nazeem", "Ysolda"], ["Ysolda", "Carlotta"], ["Carlotta"], ["Mila", "Carlotta"], ["Olfina"], ["Jon", "Olfina"], ["Heimskr"]]
+    happened = {1: ["You picked up Amulet of Arkay."], 3: ["The weather is now rainy.", "Lydia is now in combat!"]}
+    for i, nearby in enumerate(streets[:-1]):   # nobody speaks, the market goes on
+        assert m.ask("player_input", nearby=nearby, happened=happened.get(i, []))() == {"mantella_reply_type": "mantella_npc_talk"}
+    words = m.ask("player_input", nearby=streets[-1])
+    time.sleep(0.1)
+    m.stt.hear("what is this amulet")
+    told = words()
+    assert told["heard"] == "what is this amulet"
+    assert told["events"] == ["You picked up Amulet of Arkay.", "The weather is now rainy.", "Lydia is now in combat!",
+                              "Characters nearby (from nearest to furthest): Jon, Olfina",
+                              "Characters nearby (from nearest to furthest): Heimskr"], told["events"]
+    words = m.ask("player_input", nearby=["Nazeem"])
+    time.sleep(0.1)
+    m.stt.hear("and now")
+    assert words()["events"] == ["Characters nearby (from nearest to furthest): Nazeem"], "said once"
 
 
 def test_is_it_still_saving():

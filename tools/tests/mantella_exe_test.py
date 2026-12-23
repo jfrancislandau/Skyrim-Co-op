@@ -120,6 +120,7 @@ def skyrim_runs() -> bool:
 
 class Model(http.server.BaseHTTPRequestHandler):
     """An OpenAI-style server: one sentence as a stream, or a summary."""
+    asked = []   # what it was asked last, each time
 
     def log_message(self, *a):
         pass
@@ -142,6 +143,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": "They met on the road and spoke about bees."}
             return self.reply("application/json", json.dumps({**base, "object": "chat.completion", "choices": [
                 {"index": 0, "message": message, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode())
+        Model.asked.append(asked["messages"][-1]["content"])
         if "slowly" in asked["messages"][-1]["content"]:
             time.sleep(4)
         parts = [{"role": "assistant", "content": w} for w in re.findall(r"\S+\s*", "My brother keeps bees behind the old mill.")] + [{}]
@@ -158,6 +160,12 @@ def actor(name: str, base: int, player: bool) -> dict:
 
 CONTEXT = {"mantella_context": {"mantella_location": "Skyrim", "mantella_time": 12, "mantella_ingame_events": []},
            "mantella_actors": [actor("Prisoner", 20, True), actor("Farmer", 70000, False)]}
+
+
+def market(*names: str, happened: str = "") -> dict:
+    """CONTEXT with these people near."""
+    near = [{"name": n, "distance": 100.0 * i} for i, n in enumerate(names, 1)]
+    return {**CONTEXT, "mantella_context": {**CONTEXT["mantella_context"], "mantella_nearby_actors": near, "mantella_ingame_events": [happened] if happened else []}}
 
 
 class Copy:
@@ -196,7 +204,7 @@ class Copy:
         (root / "user" / "config.ini").write_text(
             f"[Game]\ngame = Skyrim\nskyrim_mod_folder = {mod}\n[LLM]\nllm_api = http://127.0.0.1:{model_port}/v1\nmodel = stub\n"
             "custom_token_count = 8192\n[TTS]\ntts_service = Piper\nlip_generation = Lazy\nfast_response_mode = False\n"
-            f"[Startup]\nauto_launch_ui = False\nplay_startup_sound = False\n[Other]\nport = {port}\nautomatic_greeting = False\n")
+            f"[Startup]\nauto_launch_ui = False\nplay_startup_sound = False\n[Other]\nport = {port}\nautomatic_greeting = False\nmax_count_events = 3\n")
         self.soft = mod / soft
 
     def ask(self, kind: str, timeout: float = 60, **more) -> dict:
@@ -337,8 +345,17 @@ class Copy:
         r["other save: hears you"] = heard(20)
         self.until_your_turn()
         # nobody says anything: the game is asked to ask again, so that one which isn't there any more is noticed
-        r["silence"] = self.later("player_input", mantella_player_input="", **CONTEXT)(9)
+        r["silence"] = self.later("player_input", mantella_player_input="", **market("Nazeem", happened="Prisoner picked up Amulet of Arkay."))(9)
         r["silence: lines after it"] = self.until_your_turn() if r["silence"] else None
+        self.later("player_input", mantella_player_input="", **market("Ysolda"))(9)
+        self.until_your_turn()
+        heard = self.later("player_input", mantella_player_input="", **market("Carlotta"))
+        time.sleep(1)
+        self.say(words)
+        heard(20)
+        self.until_your_turn()
+        told = Model.asked[-1]   # with room for 3 events
+        r["silence: the NPC is told"] = [w for w in ("Amulet of Arkay", "Nazeem", "Ysolda", "Carlotta") if w in told]
 
     def typed(self, r: dict, _):
         def turn(n: int):
@@ -445,7 +462,8 @@ def main() -> int:
                 and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False")
                 and not r["game closed: mic open"] and r["game closed: ended"] == 1 and r["next game starts at once"]
                 and r["other save: starts at once"] and r["other save: reply to the old request"] == "mantella_init_completed"
-                and r["other save: hears you"] == "mantella_npc_talk" and r["silence"] == "mantella_npc_talk" and r["silence: lines after it"] == 0)
+                and r["other save: hears you"] == "mantella_npc_talk" and r["silence"] == "mantella_npc_talk" and r["silence: lines after it"] == 0
+                and r["silence: the NPC is told"] == ["Amulet of Arkay", "Ysolda", "Carlotta"])
     print("fixed copy:", "PASSED" if good else "FAILED")
     return 0 if good else 1
 
