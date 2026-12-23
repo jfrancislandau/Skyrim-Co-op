@@ -1,5 +1,6 @@
 """Does the real Mantella.exe obey the co-op fixes? A pretend game, a pretend microphone and a pretend language model
-talk to two separate copies of it at once: one as it was, one with modlist/patches/mantella/coop_mantella. About a minute.
+talk to two separate copies of it at once: one as it was, one with modlist/patches/mantella/coop_mantella. One to two
+minutes.
 
   python -I tools/tests/mantella_exe_test.py <folder with MO2> <empty work folder on the same drive> [--typed]
 
@@ -17,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -109,6 +111,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": "They met on the road and spoke about bees."}
             return self.reply("application/json", json.dumps({**base, "object": "chat.completion", "choices": [
                 {"index": 0, "message": message, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}).encode())
+        if "slowly" in asked["messages"][-1]["content"]:
+            time.sleep(4)
         parts = [{"role": "assistant", "content": w} for w in re.findall(r"\S+\s*", "My brother keeps bees behind the old mill.")] + [{}]
         return self.reply("text/event-stream", b"".join(b"data: " + json.dumps({**base, "object": "chat.completion.chunk", "choices": [
             {"index": 0, "delta": d, "finish_reason": None if d else "stop"}]}).encode() + b"\n\n" for d in parts) + b"data: [DONE]\n\n")
@@ -175,6 +179,32 @@ class Copy:
         t = threading.Thread(target=lambda: out.append(self.ask(*a, **k)), daemon=True)
         t.start()
         return lambda seconds: t.join(seconds) or (out[0]["mantella_reply_type"] if out else None)
+
+    def hang_up(self, seconds: float, kind: str, **more):
+        """Send a request and close the connection after a while, as a game that crashes does."""
+        data = json.dumps({"mantella_request_type": "mantella_" + kind, **more}).encode()
+        with socket.create_connection(("127.0.0.1", self.port)) as s:
+            s.sendall(b"POST /mantella HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
+            s.settimeout(seconds)
+            try:
+                raise AssertionError(f"answered before the game closed: {s.recv(200)!r}")
+            except TimeoutError:
+                pass
+
+    def saving(self) -> str:
+        """What Co-op Mantella Range asks before it starts the next conversation. It gives Mantella two seconds."""
+        try:
+            return self.ask("initialize", timeout=2, coop_question="saving?").get("coop_saving", "doesn't say")
+        except TimeoutError:
+            return "no answer in time"
+
+    def ended(self) -> int:
+        """How many conversations have ended, memories included."""
+        return self.log("Waiting for player to select an NPC")
+
+    def remembered(self) -> int:
+        """How many of them the NPC remembers. Mantella leaves out those with only a few words."""
+        return sum(p.read_text("utf-8", "replace").count("They met on the road") for p in (self.root / "user" / "data").rglob("*summary*.txt"))
 
     def log(self, text: str) -> int:
         return (self.root / "user" / "logging.log").read_text("utf-8", "replace").count(text)
@@ -243,6 +273,40 @@ class Copy:
         open_now = (self.mic / "open").exists()
         time.sleep(9)
         r["mic open, then after 9 s without the game"] = f"{open_now} -> {(self.mic / 'open').exists()}"
+        self.gone(r, words)
+
+    def begin_again(self, words: Path) -> bool:
+        """Start a conversation, as the next game does. False: it had to wait for words that were meant for the old one."""
+        t = threading.Thread(target=self.start, daemon=True)
+        t.start()
+        t.join(10)
+        if not t.is_alive():
+            return True
+        self.say(words)
+        t.join(30)
+        assert not t.is_alive(), "it never starts"
+        return False
+
+    def gone(self, r: dict, words: Path):
+        """The game closes while the NPC waits for your words, and another save is loaded while it does."""
+        self.start()
+        before = self.ended()
+        self.hang_up(1, "player_input", mantella_player_input="", **CONTEXT)
+        time.sleep(5)
+        r["game closed: mic open"] = (self.mic / "open").exists()
+        r["game closed: ended"] = self.ended() - before
+        r["next game starts at once"] = self.begin_again(words)
+        waiting = self.later("player_input", mantella_player_input="", **CONTEXT)
+        time.sleep(1)
+        r["other save: starts at once"] = self.begin_again(words)
+        r["other save: reply to the old request"] = waiting(1)
+        heard = self.later("player_input", mantella_player_input="", **CONTEXT)
+        time.sleep(1)
+        self.say(words)
+        r["other save: hears you"] = heard(20)
+        self.until_your_turn()
+        # nobody says anything: the game is asked to ask again, so that one which isn't there any more is noticed
+        r["silence"] = self.later("player_input", mantella_player_input="", **CONTEXT)(9)
 
     def typed(self, r: dict, _):
         def turn(n: int):
@@ -252,8 +316,10 @@ class Copy:
             turn(n)
             r["lines"] = r.get("lines", 0) + self.until_your_turn()
         # You say goodbye and walk away: the game ends it twice, the second time while the summary is being written
+        r["saving?"] = self.saving()
         first = self.later("end_conversation", mantella_endconversation_timestamp=1.5)
         time.sleep(1)
+        r["saving? after the end"] = self.saving()
         r["second end"] = self.later("end_conversation", mantella_endconversation_timestamp=1.5)(20)
         r["first end"] = first(20)
         r["memories saved"] = self.memories()
@@ -264,6 +330,16 @@ class Copy:
         self.start("mantella_text_input")
         turn(4)
         r["lines after that"] = self.until_your_turn()
+        r["saving? in the next one"] = self.saving()
+        # The game crashes while the NPC thinks: the end comes by itself, with the memories
+        for n in range(2):
+            turn(n)
+            self.until_your_turn()
+        assert self.ask("player_input", mantella_player_input="Tell me slowly about the bees.", **CONTEXT)
+        before = self.remembered()
+        self.hang_up(1, "continue_conversation", mantella_topicinfofile=1)
+        time.sleep(8)
+        r["game closed: memories"] = self.remembered() - before
         r["mic was opened"] = (self.mic / "was opened").exists()
 
     def run(self, words: Path | None):
@@ -326,11 +402,15 @@ def main() -> int:
     good = "FAILED" not in r and r["proximity on"] == 1 and not r["errors in the log"] and r["memories saved"] == 1
     if typed:
         good = (good and r["lines"] >= 3 and r["first end"] == "mantella_end_conversation" and r["second end"] == "mantella_init_completed"
-                and r["end while the NPC talks"] == "mantella_end_conversation" and r["lines after that"] >= 1 and not r["mic was opened"])
+                and r["end while the NPC talks"] == "mantella_end_conversation" and r["lines after that"] >= 1 and not r["mic was opened"]
+                and [r["saving?"], r["saving? after the end"], r["saving? in the next one"]] == ["no", "yes", "no"] and r["game closed: memories"] == 1)
     else:
         good = (good and r["end answered in silence"] and r["seconds"] < 8 and r["reply to the request that waited"] == "mantella_init_completed"
                 and not r["mic open afterwards"] and not r["speech noticed afterwards"] and r["sentences heard"] == 3
-                and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False"))
+                and not r["next one: silence taken as words"] and r["mic open, then after 9 s without the game"].endswith("False")
+                and not r["game closed: mic open"] and r["game closed: ended"] == 1 and r["next game starts at once"]
+                and r["other save: starts at once"] and r["other save: reply to the old request"] == "mantella_init_completed"
+                and r["other save: hears you"] == "mantella_npc_talk" and r["silence"] == "mantella_npc_talk")
     print("fixed copy:", "PASSED" if good else "FAILED")
     return 0 if good else 1
 

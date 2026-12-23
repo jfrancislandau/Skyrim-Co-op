@@ -486,11 +486,13 @@ function Close-Helpers {
         Write-AfterLog ('before Play: ' + ($out + $err.Result).Trim())
     } catch { Write-AfterLog "before Play: close-helpers failed: $($_.Exception.Message)" }
 }
-# Skyrim closed: close the helpers, then move its per-player files out of overwrite, in the background
+# Skyrim closed: close the helpers, then move its per-player files out of overwrite, in the background. Then close
+# Mantella.exe, once it has written what the NPCs remember: it outlives the game and would go on listening.
 function Start-AfterGame {
     try {
-        Write-AfterLog 'Skyrim closed: tidy-overwrite --close-helpers'
-        $cmdLine = '/d /s /c ""{0}" -I -X utf8 "{1}" {2} >> "{3}" 2>&1"' -f (Get-Python), $Skymod, (@(Get-SkymodArgs @('tidy-overwrite', '--close-helpers')) -join ' '), $AfterLog
+        Write-AfterLog 'Skyrim closed: tidy-overwrite --close-helpers, then backend --after-game'
+        $cmdLine = '/d /s /c ""{0}" -I -X utf8 "{1}" {2} >> "{3}" 2>&1 & "{0}" -I -X utf8 "{4}" {5} --log "{3}""' -f (Get-Python), $Skymod,
+            (@(Get-SkymodArgs @('tidy-overwrite', '--close-helpers')) -join ' '), $AfterLog, $Mirror, (@(Get-SkymodArgs @('backend', '--after-game')) -join ' ')
         $null = Start-Process -FilePath $env:ComSpec -ArgumentList $cmdLine -WindowStyle Hidden -WorkingDirectory $Root -PassThru
     } catch { Write-AfterLog "tidy-overwrite could not start: $($_.Exception.Message)" }
 }
@@ -559,8 +561,9 @@ function Restart-Launcher {
 
 $btnUpdate.Add_Click({ Start-Update })
 
-# Before Play: Mantella.exe in place where the voices are set up (hidden elsewhere: it can't work there, and an update
-# that reinstalls Mantella brings it back), then the voice relay for this session. One that faces the wrong way, or
+# Before Play: a Mantella.exe left from an earlier game is closed (it would run without what an update changed), and
+# Mantella.exe is in place where the voices are set up (hidden elsewhere: it can't work there, and an update that
+# reinstalls Mantella brings it back). Then the voice relay for this session. One that faces the wrong way, or
 # runs an older mantella_mirror.py, is replaced. None of this may stop Play. Returns what the person should know, or nothing.
 function Initialize-Voice([string]$Mode) {
     if ($TestGameExe) { Write-AfterLog 'test: Mantella.exe and the voice relay left alone (-TestGameExe)'; return }
@@ -604,6 +607,8 @@ function Start-Relay([string]$Mode) {
 
 function Start-Game([string]$Mode) {
     if ((Get-Game).Count -gt 0) { return }
+    $lblNote.Text = 'Getting ready ...'   # some seconds if the last conversation with an NPC is still being saved
+    $lblNote.Refresh()
     Close-Helpers
     $voiceWarn = Initialize-Voice $Mode
     try {

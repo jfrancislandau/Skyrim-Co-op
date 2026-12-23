@@ -14,12 +14,16 @@ import struct
 # (type, function): (static?, return type, [(parameter type, default or None)])
 SIGNATURES = {
     ("game", "getformex"): (True, "Form", [("Int", None)]),
+    ("game", "getformfromfile"): (True, "Form", [("Int", None), ("String", None)]),
     ("utility", "getcurrentrealtime"): (True, "Float", []),
+    ("utility", "wait"): (True, "None", [("Float", None)]),
     ("po3_sksefunctions", "getactorsbyprocessinglevel"): (True, "Actor[]", [("Int", None)]),
     ("po3_sksefunctions", "setobjectivetext"): (True, "None", [("Quest", None), ("String", None), ("Int", None)]),
     ("skyrimtogetherutils", "isremoteplayer"): (True, "Bool", [("Actor", None)]),
     ("form", "getformid"): (False, "Int", []),
     ("form", "registerforsingleupdate"): (False, "None", [("Float", None)]),
+    ("form", "registerformodevent"): (False, "None", [("String", None), ("String", None)]),
+    ("form", "unregisterformodevent"): (False, "None", [("String", None)]),
     ("objectreference", "getdisplayname"): (False, "String", []),
     ("objectreference", "isdeleted"): (False, "Bool", []),
     ("objectreference", "moveto"): (False, "None", [("ObjectReference", None), ("Float", 0.0), ("Float", 0.0), ("Float", 0.0), ("Bool", True)]),
@@ -29,6 +33,8 @@ SIGNATURES = {
     ("quest", "setactive"): (False, "None", [("Bool", True)]),
     ("quest", "isrunning"): (False, "Bool", []),
     ("quest", "start"): (False, "Bool", []),
+    ("quest", "stop"): (False, "None", []),
+    ("quest", "isstopped"): (False, "Bool", []),
     ("debug", "notification"): (True, "None", [("String", None)]),
     ("objectreference", "getdistance"): (False, "Float", [("ObjectReference", None)]),
     ("objectreference", "is3dloaded"): (False, "Bool", []),
@@ -36,19 +42,26 @@ SIGNATURES = {
     ("mantellaconversation", "addactorstoconversation"): (False, "None", [("Actor[]", None)]),
     ("mantellaconversation", "removeactorsfromconversation"): (False, "None", [("Actor[]", None)]),
     ("mantellaconversation", "endconversation"): (False, "None", []),
+    ("mantellaconversation", "cleanupconversation"): (False, "None", []),
     ("mantellaconversation", "isplayerinconversation"): (False, "Bool", []),
     ("mantellaconversation", "countactorsinconversation"): (False, "Int", []),
     ("mantellaconversation", "getactorinconversationbyindex"): (False, "Actor", [("Int", None)]),
+    ("skse_http", "createdictionary"): (True, "Int", []),
+    ("skse_http", "setstring"): (True, "Bool", [("Int", None), ("String", None), ("String", None)]),
+    ("skse_http", "getstring"): (True, "String", [("Int", None), ("String", None), ("String", "")]),
+    ("skse_http", "sendlocalhosthttprequest"): (True, "None", [("Int", None), ("Int", None), ("String", None), ("Int", 0)]),
+    ("coopmantellarange", "spellhit"): (False, "None", [("Actor", None), ("Actor", None)]),
 }
 # (type, property of another script): its type
 PROPERTIES = {
     ("mantellaconversation", "repository"): "MantellaRepository",
     ("mantellaconversation", "playerref"): "Actor",
     ("mantellarepository", "radiantdistance"): "Float",
+    ("mantellarepository", "httpport"): "Int",
 }
 PARENTS = {"actor": "objectreference", "objectreference": "form", "quest": "form", "globalvariable": "form",
-           "mantellaconversation": "quest", "mantellarepository": "quest"}
-EVENTS = {"oninit", "onupdate", "oneffectstart"}
+           "mantellaconversation": "quest", "mantellarepository": "quest", "coopmantellarange": "quest"}
+EVENTS = {"oninit", "onupdate", "oneffectstart", "onhttpreplyreceived"}
 
 OPS = ["nop", "iadd", "fadd", "isub", "fsub", "imul", "fmul", "idiv", "fdiv", "imod", "not", "ineg", "fneg", "assign",
        "cast", "cmp_eq", "cmp_lt", "cmp_lte", "cmp_gt", "cmp_gte", "jmp", "jmpt", "jmpf", "callmethod", "callparent",

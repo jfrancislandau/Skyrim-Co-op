@@ -3,13 +3,19 @@
 The game ends a conversation when you walk away (the Co-op Mantella Range mod), but Mantella handles the game's requests
 one at a time, and the one for your words waits until you say something. "End the conversation" waited behind it, and
 afterwards nothing closed the microphone: it went on listening until the next conversation. Now:
-- the game's requests run on a thread of their own, still one at a time and in order, so "end" is seen when it arrives
-- "end" stops the waiting for your words; the request that waited gets a reply that the game ignores
+- the game's requests run on a thread of their own, still one at a time and in order, so a new one is seen when it arrives
+- "end" stops the waiting for your words; the request that waited gets a reply that the game ignores. So does the start
+  of a new conversation, whatever became of the old one
 - a conversation that ends closes the microphone first, then writes the NPC's memories, and what was half heard is lost
-- when the game has asked nothing for 30 seconds (you closed it or loaded another save), the microphone closes too.
-  If the game was only paused, Mantella opens it again by itself with the next request.
+- when the game closes or crashes while a request waits, the conversation ends the same way
+- when the game has asked nothing for 30 seconds, the microphone closes too. If the game was only paused, Mantella opens
+  it again by itself with the next request
+- after 30 seconds of silence the waiting request gets Mantella's normal reply with nothing to say, and the game asks
+  again at once. A game that has loaded a save from before the conversation doesn't ask, and then the microphone closes
+- the Co-op Mantella Range mod can ask whether the last conversation is still being saved
 """
 import asyncio
+import itertools
 import logging
 import threading
 import time
@@ -21,31 +27,55 @@ from src.stt.stt import Transcriber
 
 import coop_mantella
 
-END = "mantella_end_conversation"
+START, END = "mantella_start_conversation", "mantella_end_conversation"
+OVER = {START, END, "mantella_initialize"}   # after one of these, nobody waits for an older conversation's words
 IGNORED = {"mantella_reply_type": "mantella_init_completed"}   # the game does nothing with this reply
+NOTHING_TO_SAY = {"mantella_reply_type": "mantella_npc_talk"}  # what Mantella replies to your words; the game goes on asking
+QUESTION, SAVING = "coop_question", "coop_saving"   # see CoopMantellaRange.psc
 QUIET_SECONDS = 30.0
+GONE_SECONDS = 0.5   # how often to look whether the game is still there
 
 log = logging.getLogger("Mantella")
-leaving = threading.Event()   # "end" has arrived, and an older request may still be waiting for the player's words
+
+
+class Turn:
+    """The game's requests by number, in the order in which they arrive."""
+    running = 0     # the one being handled
+    over = 0        # older ones than this one stop waiting for the player
+    since = 0.0     # when the running one began
 
 
 class Left(Exception):
-    """The conversation is ending: stop waiting for the player."""
+    """The conversation is over: stop waiting for the player."""
+
+
+class Silence(Exception):
+    """Nobody has said anything for a while."""
+
+
+def check_left() -> None:
+    if Turn.running < Turn.over:
+        raise Left
 
 
 class Words(threading.Event):
     """Mantella's "the player has said something" event, but the wait ends when the conversation does."""
 
+    def __init__(self, stt):
+        super().__init__()
+        self.stt = stt
+
     def wait(self, timeout=None):
         until = None if timeout is None else time.monotonic() + timeout
         while True:
-            if leaving.is_set():
-                raise Left
+            check_left()
             left = 0.1 if until is None else min(0.1, until - time.monotonic())
             if left <= 0:
                 return self.is_set()
             if super().wait(left):
                 return True
+            if until is None and time.monotonic() - Turn.since > QUIET_SECONDS and not self.stt._speech_detected and not self.is_set():
+                raise Silence
 
 
 class Body:
@@ -71,17 +101,19 @@ def apply() -> None:
     made, spoken, finish = Transcriber.__init__, Transcriber.has_player_spoken.fget, Conversation.end
     mic = []   # Mantella's one Transcriber, once there is one
     game = ThreadPoolExecutor(1, "game")
+    numbers = itertools.count(1)
     ending = threading.Event()   # an "end" is waiting or being handled
+    ended = threading.Event()    # the last conversation is over, or about to be, and no new one has started
     quiet = [threading.Timer(0, print)]
+    Turn.running = Turn.over = 0
 
     def init(self, *args, **kwargs):
         made(self, *args, **kwargs)
-        self._transcription_ready = Words()
+        self._transcription_ready = Words(self)
         mic[:] = [self]
 
     def has_player_spoken(self) -> bool:
-        if leaving.is_set():
-            raise Left
+        check_left()
         return spoken(self)
 
     def end(self, *args, **kwargs):
@@ -94,14 +126,15 @@ def apply() -> None:
             log.info("Nothing from the game for a while: closing the microphone")
             close_mic(mic[0])
 
-    def answer(data, is_end: bool):
+    def answer(number: int, data, is_end: bool):
         quiet[0].cancel()
-        if is_end:
-            leaving.clear()
+        Turn.running, Turn.since = number, time.monotonic()
         try:
             return asyncio.run(handler(Body(data)))
         except Left:
             return IGNORED
+        except Silence:
+            return NOTHING_TO_SAY
         finally:
             if is_end:
                 ending.clear()
@@ -109,15 +142,34 @@ def apply() -> None:
             quiet[0].daemon = True
             quiet[0].start()
 
+    def take(data):
+        """Put a request in the queue; None if it is an "end" too many."""
+        kind = data.get("mantella_request_type") if isinstance(data, dict) else None
+        number = next(numbers)
+        if kind == END:
+            if ending.is_set():   # walked away while the goodbye was still being handled: one end is enough
+                return None
+            ending.set()
+            ended.set()
+        elif kind == START:
+            ended.clear()
+        if kind in OVER:
+            Turn.over = number
+        return asyncio.get_running_loop().run_in_executor(game, answer, number, data, kind == END)
+
     async def mantella(request: Request):
         data = await request.json()
-        is_end = isinstance(data, dict) and data.get("mantella_request_type") == END
-        if is_end:
-            if ending.is_set():   # walked away while the goodbye was still being handled: one end is enough
+        if isinstance(data, dict) and data.get(QUESTION) == "saving?":
+            return {**IGNORED, SAVING: "yes" if ended.is_set() else "no"}
+        reply = take(data)
+        if not reply:
+            return IGNORED
+        while not (await asyncio.wait({reply}, timeout=GONE_SECONDS))[0]:
+            if await request.is_disconnected():
+                log.info("The game is gone: ending the conversation")
+                take({"mantella_request_type": END})
                 return IGNORED
-            ending.set()
-            leaving.set()
-        return await asyncio.get_running_loop().run_in_executor(game, answer, data, is_end)
+        return reply.result()
 
     Transcriber.__init__ = init
     Transcriber.has_player_spoken = property(has_player_spoken)

@@ -37,7 +37,8 @@ server doesn't matter for this.
 ## Every session
 
 Nothing extra to do: **Play** in the Skyrim Co-op window starts all of it, on both PCs.
-- Ollama, if this PC has the voices set up. Mantella.exe starts with the game.
+- Ollama, if this PC has the voices set up. Mantella.exe starts with the game, and the
+  Skyrim Co-op window closes it after the game, once the NPC's memories are saved.
 - The voice relay (`tools\mantella_mirror.py`), in its own window: `host` on the PC that
   runs the server, where it waits on TCP 10579, and `join` on the other PC, where it
   connects with the address and password from the invite. Either can start first; it
@@ -101,11 +102,16 @@ of the relay: with an older one on either side, only the lines from the PC that 
 - You see *"You walked away from the conversation."*, then *"Conversation ended."* It ends
   the same way as with Mantella's End spell: the NPC keeps the memory of what was said.
 - In a **group**, only those who are too far away leave. The others go on.
-- Starting from too far shows *"... is too far away to talk to."*
+- Starting from too far shows *"... is too far away to talk to."*, and nobody else nearby
+  answers instead.
 - **The mic closes when the conversation ends.** What you say after that reaches no NPC, and
-  nothing you said while walking off turns up in the next conversation. It also closes when
-  Mantella hears nothing from the game for 30 seconds, for example after you close the game
-  or load another save.
+  nothing you said while walking off turns up in the next conversation.
+- **It also closes when the game is gone.** If the game closes or crashes, the conversation
+  ends within a second, and the NPC still remembers it. If you load a save from before the
+  conversation, the mic closes within about a minute, or at once when you talk to somebody.
+- After a conversation Mantella writes down what the NPC remembers, which takes some seconds.
+  Cast the spell on somebody in that time and you see *"One moment: the last conversation is
+  still being saved."* Yours then starts by itself.
 - To change the distance: in the game's Mod Configuration menu, **Mantella > General >
   Trigger Distance**. That is the start distance in meters, and a conversation lasts until one
   and a half times as far. Mantella's own default of 20 means 8 here, so for 20 m choose 19
@@ -118,9 +124,15 @@ of the relay: with an older one on either side, only the lines from the PC that 
 
 How it works: Mantella has no setting for this and never looks at the distance once a
 conversation runs. The **Co-op Mantella Range** mod (`tools\mantella_range.py`) looks once a
-second. Mantella.exe also gets a small fix (`modlist\patches\mantella`): it used to finish
-waiting for your words before it handled "end the conversation", and it never closed the mic.
+second, and the Mantella spell goes through it first. Mantella.exe also gets a small fix
+(`modlist\patches\mantella`): it used to finish waiting for your words before it handled
+"end the conversation", and it never closed the mic.
 Mantella's window says `Co-op fix on: proximity` when it starts.
+
+Mantella.exe keeps running when the game closes, and the next game would use it again as it
+is, without what an update changed. So **Play** closes one that is left over, and so does the
+Skyrim Co-op window after the game (`mantella_mirror.py backend`, log in
+`.work\after-game.log`).
 
 ## Settings (a PC with the voices set up)
 
@@ -220,14 +232,24 @@ inside Mantella's voice folder.
   copy. Not heard in game yet.
 - **Conversations only near the NPC (2026-12-23):**
   - Tested without the game: the scripts in a pretend game (start distance, a few
-    steps back, walking away, another place, a group), and the fix to Mantella.exe
-    against stand-ins for its parts.
+    steps back, walking away, another place, a group, a refused cast with somebody
+    else near, a cast while the last conversation is being saved), and the fix to
+    Mantella.exe against stand-ins for its parts.
   - Tested with the real Mantella.exe, on separate copies, with typed words instead
-    of the mic (three runs): the fix loads, a conversation ends at once also while
-    the NPC is talking, a second "end" is ignored, the NPC's memory is saved once,
-    and the next conversation works.
+    of the mic: the fix loads, a conversation ends at once also while the NPC is
+    talking, a second "end" is ignored, the NPC's memory is saved once, the next
+    conversation works, and a game that crashes while the NPC thinks ends the
+    conversation with its memory saved.
+  - Tested with stand-in programs: closing a leftover Mantella.exe, but not a
+    separate copy of it, and not while a game runs.
   - Not tested yet: closing the mic and ending while the NPC waits for your words in
     the real Mantella.exe, and all of it in the game.
+- **The Mantella spell and the other player** (read in Skyrim Together's source, not
+  seen in the game): Skyrim Together repeats a player's spell on the other PC, and
+  Mantella's own script would start a conversation there too. If both PCs run the voices,
+  a second Mantella would answer. The spell now counts only on the PC of the player who
+  casts it. Mantella's *End Conversation* and *Remove NPC* spells have the same problem and
+  aren't fixed: they could end the other player's own conversation. Walking away doesn't.
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);

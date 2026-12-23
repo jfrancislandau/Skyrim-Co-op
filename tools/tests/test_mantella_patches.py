@@ -104,6 +104,8 @@ class Mantella:
         try:
             self.events.append(kind)
             if kind == "start_conversation":
+                if self.talk:   # as game_manager.py does when the game and Mantella are out of step
+                    self.talk.end()
                 self.stt = self.stt or Transcriber()
                 self.talk = Conversation(self.stt, self.events)
             elif kind == "player_input":
@@ -119,15 +121,23 @@ class Mantella:
         finally:
             self.busy -= 1
 
-    def ask(self, kind):
-        """Send a request; returns a function that waits for the reply."""
-        data = {"mantella_request_type": "mantella_" + kind}
+    def ask(self, kind, **more):
+        """Send a request; returns a function that waits for the reply. Its hang_up() is what a game that closes does."""
+        data = {"mantella_request_type": "mantella_" + kind, **more}
         endpoint = next(r.endpoint for r in self.app.router.routes if r.path == "/mantella")
+        gone = []
 
         async def json():
             return data
-        future = asyncio.run_coroutine_threadsafe(endpoint(types.SimpleNamespace(json=json)), loop)
-        return lambda: future.result(5)
+
+        async def is_disconnected():
+            return bool(gone)
+        future = asyncio.run_coroutine_threadsafe(endpoint(types.SimpleNamespace(json=json, is_disconnected=is_disconnected)), loop)
+
+        def reply():
+            return future.result(5)
+        reply.hang_up = lambda: gone.append(True)
+        return reply
 
 
 loop = asyncio.new_event_loop()
@@ -203,15 +213,88 @@ def test_in_order():
     assert [e for e in m.events if "summary" not in e] == kinds
 
 
+def waiting_for_words():
+    m = start()
+    m.ask("start_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.2)
+    assert m.stt.is_listening
+    return m, words
+
+
+def until(what, seconds=3.0):
+    t = time.monotonic()
+    while not what():
+        assert time.monotonic() - t < seconds, "nothing happened"
+        time.sleep(0.02)
+
+
+def test_game_closes_while_the_npc_waits():
+    m, words = waiting_for_words()
+    words.hang_up()   # closed or crashed
+    until(lambda: m.talk is None)
+    assert words() == IGNORED and not m.stt.is_listening
+    assert m.events[-1] == "summary, mic closed", "the NPC keeps the memory"
+    assert m.ask("end_conversation")() == {"mantella_reply_type": "mantella_end_conversation"}, "the launcher asks this before it closes Mantella"
+
+
+def test_new_conversation_ends_the_wait_of_the_old_one():
+    m, words = waiting_for_words()   # another save was loaded, or the game was started again: the old request still waits
+    old = m.talk
+    replies = m.ask("initialize"), m.ask("start_conversation")
+    assert words() == IGNORED
+    assert replies[0]() == {"mantella_reply_type": "mantella_initialize"}
+    assert replies[1]() == {"mantella_reply_type": "mantella_start_conversation"}
+    assert m.talk is not old and m.events.count("summary, mic closed") == 1
+    words = m.ask("player_input")
+    time.sleep(0.2)
+    m.stt.hear("hello there")
+    assert words() == {"heard": "hello there"}, "the new conversation gets its answer"
+
+
+def test_silence_asks_the_game_again():
+    m = start()
+    sys.modules["coop_mantella.proximity"].QUIET_SECONDS = 0.4
+    m.ask("start_conversation")()
+    for _ in range(3):   # a game that is still there asks again, and the microphone stays open
+        assert m.ask("player_input")() == {"mantella_reply_type": "mantella_npc_talk"}
+        assert m.stt.is_listening
+        m.ask("continue_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.2)
+    m.stt._speech_detected = True   # you have just begun to speak: no interruption, however long it takes
+    time.sleep(0.6)
+    m.stt.hear("a long story")
+    assert words() == {"heard": "a long story"}
+    m.stt._speech_detected = False
+    assert m.ask("player_input")() == {"mantella_reply_type": "mantella_npc_talk"}
+    until(lambda: not m.stt.is_listening)   # another save was loaded: the game asks nothing any more
+    assert m.talk, "a game that was only paused goes on where it was"
+
+
+def test_is_it_still_saving():
+    m = start()
+    ask = lambda: m.ask("initialize", coop_question="saving?")()
+    assert ask() == {**IGNORED, "coop_saving": "no"}
+    m.ask("start_conversation")()
+    words = m.ask("player_input")
+    time.sleep(0.1)
+    t = time.monotonic()
+    assert ask() == {**IGNORED, "coop_saving": "no"} and time.monotonic() - t < 0.2, "at once, and nothing ends by it"
+    assert m.stt.is_listening
+    end = m.ask("end_conversation")
+    time.sleep(0.05)
+    assert ask()["coop_saving"] == "yes"
+    end(), words()
+    assert ask()["coop_saving"] == "yes", "the game has not closed its side yet"
+    m.ask("start_conversation")()
+    assert ask()["coop_saving"] == "no"
+
+
 def test_mic_closes_when_the_game_is_gone():
     m = start()
     sys.modules["coop_mantella.proximity"].QUIET_SECONDS = 0.3
     m.ask("start_conversation")()
-    words = m.ask("player_input")
-    time.sleep(0.6)
-    assert m.stt.is_listening, "never while the NPC waits for you"
-    m.stt.hear("hello")
-    words()
     m.stt.start_listening()   # Mantella leaves it open while the NPC answers
     time.sleep(0.1)
     m.ask("continue_conversation")()

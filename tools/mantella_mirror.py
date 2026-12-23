@@ -12,6 +12,7 @@ moment Mantella writes it. The other game then plays the same audio (and lip syn
   python -I tools/mantella_mirror.py host              # on the PC that runs the game server: wait for the other one (TCP 10579)
   python -I tools/mantella_mirror.py join HOST [--save]  # on the other PC: connect to it
   python -I tools/mantella_mirror.py backend           # before the game: Mantella.exe ready where it is set up, hidden elsewhere
+  python -I tools/mantella_mirror.py backend --after-game   # after the game: once the NPC's memories are written, close Mantella.exe
   python -I tools/mantella_mirror.py boost IN.wav [OUT.wav]  # measure (and raise) one line's loudness
 
 host and join differ only in who connects to whom, because the PC with the game server is the one that can be reached
@@ -28,9 +29,12 @@ Standard library only, except the voice loudness step (numpy; see VOICE_TARGET_L
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import hmac
+import http.client
+import io
 import json
 import os
 import queue
@@ -48,6 +52,9 @@ from pathlib import Path
 
 if sys.version_info < (3, 10):
     sys.exit("Python 3.10 or newer is needed.")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from skylib import procs  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parent.parent
 MO2 = PROJECT / "MO2"
@@ -884,8 +891,58 @@ def set_backend(own: bool) -> None:
         hide_backend()
 
 
+def finish_conversation(seconds: float) -> None:
+    """Have Mantella write the NPC's memories of a conversation that the game left open, and wait for that."""
+    port = read_mantella_config().get("Other", {}).get("port", "4999")
+    body = json.dumps({"mantella_request_type": "mantella_end_conversation"}).encode()
+    ask = urllib.request.Request(f"http://127.0.0.1:{port}/mantella", body, {"Content-Type": "application/json"})
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        try:
+            with urllib.request.urlopen(ask, timeout=left) as r:
+                reply = json.load(r)
+        except (OSError, ValueError, http.client.HTTPException):
+            return   # it doesn't answer, or not in time
+        if not isinstance(reply, dict) or reply.get("mantella_reply_type") != "mantella_init_completed":
+            return   # done, or there was nothing to write
+        time.sleep(0.5)   # it is writing them already
+
+
+def stop_mantella(seconds: float, dry_run: bool = False) -> None:
+    """Close this install's own Mantella.exe when no game runs. It outlives the game: it would go on listening, and the
+    next game would use it again as it is, without what an update changed."""
+    if not procs.close_mantella(MOD_DIR, dry_run=True):
+        return
+    if not procs.running() and not dry_run:
+        finish_conversation(seconds)
+    if procs.running():   # also when it has started in the meantime
+        print("a game runs: Mantella.exe is left alone")
+        return
+    closed = procs.close_mantella(MOD_DIR, dry_run)
+    if closed:
+        print(f"{'would close' if dry_run else 'closed'} the Mantella.exe of an earlier game (pid {', '.join(map(str, closed))})")
+
+
 def cmd_backend(a) -> int:
+    if not a.log:
+        return prepare_backend(a)
+    said = io.StringIO()   # not the whole time open: the launcher writes to the same log
+    with contextlib.redirect_stdout(said):
+        code = prepare_backend(a)
+    with open(a.log, "a", encoding="utf-8") as f:
+        f.write(said.getvalue())
+    return code
+
+
+def prepare_backend(a) -> int:
     """Before every game start: an update that reinstalls Mantella brings Mantella.exe back, also where it can't work."""
+    try:
+        # the person waits for the game to start, so not long; the launcher gives this command 30 seconds
+        stop_mantella(120 if a.after_game else 20, a.dry_run)
+    except OSError as e:
+        print(f"Could not close the Mantella.exe of an earlier game: {e}")
+    if a.after_game or a.dry_run:
+        return 0
     own = runs_voices()
     try:
         set_backend(own)
@@ -1193,6 +1250,9 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
                        help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
     s = sub.add_parser("backend", help="before the game: Mantella.exe ready where the voices are set up, hidden elsewhere")
+    s.add_argument("--after-game", action="store_true", help="only close Mantella.exe, once the NPC's memories are written")
+    s.add_argument("--dry-run", action="store_true", help="only say which Mantella.exe it would close")
+    s.add_argument("--log", help="add what it says to this file instead")
     s.set_defaults(fn=cmd_backend)
     s = sub.add_parser("boost", help="measure one voice line's loudness and write a louder copy (testing)")
     s.add_argument("input")

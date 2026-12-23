@@ -37,12 +37,29 @@ def file_md5(path: Path) -> str:
     return h.hexdigest()
 
 
-def extract(archive: Path, dest: Path) -> None:
+def extract(archive: Path, dest: Path, only: list[str] | None = None) -> None:
+    """Unpack everything, or only these files (named as list_archive names them)."""
     dest.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run([str(SEVEN_ZIP), "x", str(archive), f"-o{dest}", "-y", "-bso0", "-bsp0"],
+    pick = ["-spd", "--", *only] if only else []
+    proc = subprocess.run([str(SEVEN_ZIP), "x", str(archive), f"-o{dest}", "-y", "-bso0", "-bsp0", *pick],
                           capture_output=True, text=True)
     if proc.returncode not in (0, 1):
         raise RuntimeError(f"7z failed on {archive.name}: {proc.stderr.strip()[:500]}")
+
+
+def list_archive(archive: Path) -> list[tuple[str, bool]]:
+    """(path in the archive, is it a folder?) of everything in it."""
+    proc = subprocess.run([str(SEVEN_ZIP), "l", "-slt", "-ba", "-sccUTF-8", str(archive)], capture_output=True)
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(f"7z can't list {archive.name}: {proc.stderr.decode('utf-8', 'replace').strip()[:500]}")
+    out: list[tuple[str, bool]] = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        key, _, value = line.partition(" = ")
+        if key == "Path":
+            out.append((value, False))
+        elif out and (key == "Folder" and value == "+" or key == "Attributes" and value.startswith("D")):
+            out[-1] = (out[-1][0], True)
+    return out
 
 
 def _copy_tree(src: Path, dst: Path, include=None, exclude=None) -> int:
@@ -112,6 +129,35 @@ def install_archive(archive: Path, mod_dir: Path, recipe: dict, active_plugins: 
         if n == 0:
             warnings.append(f"{archive.name}: installed 0 files (check recipe)")
     return warnings
+
+
+def install_only(archive: Path, mod_dir: Path, recipe: dict, wanted: set[str], work_root: Path) -> None:
+    """Install just these files of an archive (paths in the mod) into mod_dir, from the same place as install_archive.
+
+    Unpacks only them, unless the recipe has choices to resolve: Mantella needs 10 GB of free disk space otherwise."""
+    names = list_archive(archive)
+    fomod_here = recipe.get("fomod", True) is not False and any(
+        n.replace("\\", "/").lower().endswith("fomod/moduleconfig.xml") for n, _ in names)
+    if fomod_here or recipe.get("subdir") or recipe.get("bain"):
+        install_archive(archive, mod_dir, recipe, set(), work_root, lambda *_a, **_k: None)
+        return
+    with tempfile.TemporaryDirectory(dir=_long(work_root)) as tmp:
+        outline, files = Path(tmp) / "outline", Path(tmp) / "files"
+        outline.mkdir()
+        for name, folder in names:   # the first levels, empty: enough to see where the mod's files begin
+            parts = Path(name).parts
+            place = outline.joinpath(*parts[:5])
+            if folder or len(parts) > 5:
+                place.mkdir(parents=True, exist_ok=True)
+            else:
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.touch()
+        root = mo2.find_data_root(outline).relative_to(outline)
+        low = {(root / w).as_posix().lower() for w in wanted}
+        pick = [n for n, folder in names if not folder and Path(n).as_posix().lower() in low]
+        if pick:
+            extract(archive, files, pick)
+            _copy_tree(files / root, mod_dir, recipe.get("include"), recipe.get("exclude"))
 
 
 def install_to_root(archive: Path, game_root: Path, recipe: dict, work_root: Path, log) -> list[str]:

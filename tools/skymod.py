@@ -101,7 +101,7 @@ def _restore_patched_files(mod_dir: Path, archives: list[dict], patches: list[di
         stage.mkdir()
         for x in archives:
             if x.get("target") != "game_root":
-                bld.install_archive(dl / x["file"], stage, x, set(), SCRATCH, lambda *_a, **_k: None)
+                bld.install_only(dl / x["file"], stage, x, touched, SCRATCH)
         for rel in sorted(touched):
             src, dst = stage / rel, mod_dir / rel
             if src.is_file():
@@ -160,37 +160,45 @@ def cmd_build(a):
         if (only is None or e["id"] in only) and (a.force or not up_to_date):
             procs.close_leftover_helpers(mod_dir)  # Skyrim Together's leftover TPProcess.exe locks its folder
             old_patches = _only_patches_changed(old, want)
-            if old_patches is not None and not a.force:
-                # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
-                # would fail halfway while anything runs from it (STR leaves TPProcess.exe helpers behind).
-                print(f"  re-patching {name} (archives unchanged)")
-                _restore_patched_files(mod_dir, archives, old_patches + patches, dl)
-            else:
-                print(f"  installing {name}")
-                if mod_dir.exists():
-                    shutil.rmtree(mod_dir)
-                mod_dir.mkdir(parents=True)
-                for x in archives:
-                    if x.get("target") == "game_root":
-                        placed = bld.install_to_root(dl / x["file"], inst.game_path, x, SCRATCH, print)
-                        root_log = PROJECT / "modlist" / "root_files.json"
-                        rl = json.loads(root_log.read_text(encoding="utf-8")) if root_log.exists() else {}
-                        rl[e["id"]] = sorted(set(rl.get(e["id"], []) + placed))
-                        root_log.write_text(json.dumps(rl, indent=1), encoding="utf-8")
-                        continue
-                    warnings += [f"{e['id']}: {w}" for w in bld.install_archive(
-                        dl / x["file"], mod_dir, x, active_plugins, SCRATCH, print)]
-            patched = True
-            if patches:
+            installed = patched = True
+            try:
+                if old_patches is not None and not a.force:
+                    # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
+                    # would fail halfway while anything runs from it (STR leaves TPProcess.exe helpers behind).
+                    print(f"  re-patching {name} (archives unchanged)")
+                    _restore_patched_files(mod_dir, archives, old_patches + patches, dl)
+                else:
+                    print(f"  installing {name}")
+                    if mod_dir.exists():
+                        shutil.rmtree(mod_dir)
+                    mod_dir.mkdir(parents=True)
+                    for x in archives:
+                        if x.get("target") == "game_root":
+                            placed = bld.install_to_root(dl / x["file"], inst.game_path, x, SCRATCH, print)
+                            root_log = PROJECT / "modlist" / "root_files.json"
+                            rl = json.loads(root_log.read_text(encoding="utf-8")) if root_log.exists() else {}
+                            rl[e["id"]] = sorted(set(rl.get(e["id"], []) + placed))
+                            root_log.write_text(json.dumps(rl, indent=1), encoding="utf-8")
+                            continue
+                        warnings += [f"{e['id']}: {w}" for w in bld.install_archive(
+                            dl / x["file"], mod_dir, x, active_plugins, SCRATCH, print)]
+            except (OSError, RuntimeError) as exc:   # a full disk, most of all; the other mods go on
+                failed.append(f"{e['id']}: {'not patched again' if old_patches is not None and not a.force else 'not installed'}, "
+                              f"and retried next build: {exc}")
+                installed = patched = False
+                if old_patches is None or a.force:
+                    stamp.unlink(missing_ok=True)   # half of it is gone: the next build must not take it for complete
+            if patches and installed:
                 try:
                     bld.apply_patches(mod_dir, patches, PROJECT, print)
                 except (OSError, RuntimeError, UnicodeDecodeError) as exc:
                     failed.append(f"{e['id']}: patch failed, so it is installed unpatched and is retried next build: {exc}")
                     patched = False
-            bld.write_meta(mod_dir, e, [x["file"] for x in archives])
+            if installed:
+                bld.write_meta(mod_dir, e, [x["file"] for x in archives])
             if patched:  # no stamp: the next build reinstalls and patches again
                 stamp.write_text(want, encoding="utf-8")
-        if not any(p.name not in ("meta.ini", ".skymod-stamp") for p in mod_dir.iterdir()):
+        if not mod_dir.exists() or not any(p.name not in ("meta.ini", ".skymod-stamp") for p in mod_dir.iterdir()):
             continue  # root-only entry (e.g. a preloader): nothing to enable in MO2
         if not want_enabled:
             continue  # installed but left unticked (optional / experimental / solo-only)

@@ -1,8 +1,8 @@
 """Offline test of the Co-op Mantella Range mod: python -I tools/tests/test_mantella_range.py [folder with MO2]
 
 Compiles the two scripts, reads the .pex files back and runs their instructions against a stand-in game: a player and
-NPCs with distances, a clock, and a Mantella conversation that behaves as MantellaConversation.psc 0.14 does. The
-stand-in is strict: a wrong type, a call on None or an unknown name fails the test. Then it checks the plugin.
+NPCs with distances, a clock, scripts that wait while others run, and a Mantella that behaves as MantellaConversation.psc,
+MantellaListenerScript.psc and Mantella.exe 0.14 with proximity.py do. The stand-in is strict: a wrong type, a call on None or an unknown name fails the test. Then it checks the plugin.
 If Mantella is installed there, it also compiles Mantella's own MantellaEffectScript.psc and compares the
 instructions with the .pex Mantella ships. It can't show how the game measures distances: that takes the game.
 """
@@ -33,6 +33,7 @@ class Actor:
 class Repository:
     kind = "mantellarepository"
     radiantdistance = 20.0
+    httpport = 4999
 
 
 class Conversation:
@@ -42,16 +43,25 @@ class Conversation:
     def __init__(self, game):
         self.game, self.repository, self.playerref = game, Repository(), Actor("Me", 0.0)
         self.running, self.people, self.ends = False, [], 0
+        self.saving, self.started = False, []   # Mantella.exe's side: writing the memories; the conversations it was asked for
 
     def start(self):
         self.running = True
         return True
 
+    def stop(self):
+        self.running = False
+
     def isrunning(self):
         return self.running
 
+    def isstopped(self):
+        return not self.running
+
     def startconversation(self, actors):
+        assert self.running and not self.people and not self.saving, "one at a time"
         self.addactorstoconversation(actors)
+        self.started.append([a.name for a in actors if a is not self.playerref])
 
     def addactorstoconversation(self, actors):
         self.people += [a for a in actors if a not in self.people]
@@ -74,10 +84,16 @@ class Conversation:
 
     def endconversation(self):
         self.ends += 1
+        self.saving = True
 
     def saved(self):
         """The server's reply after it wrote the summary."""
+        self.saving = False
+        self.cleanupconversation()
+
+    def cleanupconversation(self):
         self.running, self.people = False, []
+        self.game.said.append("Conversation ended.")
 
 
 class Script:
@@ -92,11 +108,12 @@ class Script:
     def check(self, t: str, v):
         low = t.lower()
         ok = type(v) is {"int": int, "float": float, "bool": bool, "string": str}[low] if low in DEFAULTS else \
-            v is None or (isinstance(v, list) if low.endswith("[]") else low == "objectreference" and v.kind == "actor" or low == v.kind)
+            v is None or (isinstance(v, list) if low.endswith("[]") else low in ("form", "objectreference") and v.kind == "actor" or low == "form" and isinstance(v, Script) or low == v.kind)
         assert ok, f"{v!r} stored as {t}"
         return v
 
     def run(self, name: str, *args):
+        """A generator: it yields the seconds that the script waits."""
         f = self.pex["states"][""][name.lower()]
         scope = {n.lower(): [t, self.check(t, v)] for (n, t), v in zip(f["params"], args, strict=True)}
         scope.update({n.lower(): [t, DEFAULTS.get(t.lower())] for n, t in f["locals"]})
@@ -123,7 +140,7 @@ class Script:
         while at < len(code):
             op, *a = code[at]
             at, steps = at + 1, steps + 1
-            assert steps < 5000, f"{name} never ends"
+            assert steps < 50000, f"{name} never ends"
             if op in ("jmp", "jmpt", "jmpf"):
                 if op == "jmp" or get(a[0]) is (op == "jmpt"):
                     at += a[-1] - 1
@@ -134,6 +151,8 @@ class Script:
                 put(a[0], get(a[1]))
             elif op == "cast":
                 v, t = get(a[1]), slot(a[0])[0].lower()
+                if isinstance(v, Script):   # the scripts' own types come after papyrus.PARENTS
+                    assert t in ("bool", "form", "quest", v.kind)
                 put(a[0], v not in (None, 0, 0.0, "", False) if t == "bool" else v)
             elif op == "not":
                 put(a[0], not get(a[1]))
@@ -155,17 +174,22 @@ class Script:
                 assert hasattr(get(a[1]), a[0].lower())
                 setattr(get(a[1]), a[0].lower(), get(a[2]))
             elif op == "callstatic":
-                assert (a[0].lower(), a[1].lower()) == ("debug", "notification")
-                self.game.said += give(papyrus.SIGNATURES["debug", "notification"], a[3:])
+                what = a[0].lower(), a[1].lower()
+                values = give(papyrus.SIGNATURES[what], a[3:])
+                if what == ("utility", "wait"):
+                    yield values[0]
+                else:
+                    put(a[2], self.game.static(*what, values))
             elif op == "callmethod":
                 obj, low = get(a[1]), a[0].lower()
                 assert obj is not None, f"{name}: {a[0]} called on None"
                 if obj is self and low in self.pex["states"][""]:
-                    put(a[2], self.run(low, *map(get, a[3:])))
+                    put(a[2], (yield from self.run(low, *map(get, a[3:]))))
                     continue
                 kind = self.pex["parent"] if obj is self else slot(a[1])[0]
                 sig = papyrus.Function.signature(kind, low)
-                put(a[2], self.game.method(obj, low, give(sig, a[3:])))
+                values = give(sig, a[3:])
+                put(a[2], (yield from obj.run(low, *values)) if isinstance(obj, Script) and obj is not self else self.game.method(obj, low, values))
             else:
                 raise AssertionError(f"the stand-in doesn't know {op}")
 
@@ -180,17 +204,73 @@ PEX = {name: compiled(name) for name in mantella_range.SCRIPTS}
 class Game:
     def __init__(self):
         self.now, self.next_update, self.said = 0.0, None, []
+        self.waiting = []   # scripts that wait: (until when, a number to keep them in order, the generator)
+        self.number, self.dicts, self.listens, self.nearby, self.plugin, self.answers = 0, [None], None, [], True, True
         self.talk = Conversation(self)
         self.me = self.talk.playerref
         self.watch = Script(self, PEX["CoopMantellaRange"], {"Conversation": self.talk})
         self.spell = Script(self, PEX["MantellaEffectScript"], {"conversation": self.talk})
-        self.watch.run("OnInit")
+        self.go(self.watch.run("OnInit"))
         self.wait(10)
+
+    def go(self, script):
+        """Run a script until it waits or ends."""
+        seconds = next(script, None)
+        if seconds is not None:
+            self.number += 1
+            self.waiting.append((self.now + seconds, self.number, script))
+
+    def static(self, kind, name, args):
+        if (kind, name) == ("debug", "notification"):
+            self.said += args
+        elif (kind, name) == ("game", "getformfromfile"):
+            assert args == [0x800, mantella_range.PLUGIN]
+            return self.watch if self.plugin else None
+        elif name == "createdictionary":
+            self.dicts.append({})
+            return len(self.dicts) - 1
+        elif name == "setstring":
+            self.dicts[args[0]][args[1]] = args[2]
+            return True
+        elif name == "getstring":
+            return self.dicts[args[0]].get(args[1], args[2])
+        elif name == "sendlocalhosthttprequest":
+            assert args[1:] == [4999, "mantella", 0]
+            assert self.dicts[args[0]] == {"mantella_request_type": "mantella_initialize", "coop_question": "saving?"}
+            self.go(self.mantella())
+        else:
+            raise AssertionError(f"the stand-in doesn't know {kind}.{name}")
+        return None
+
+    def mantella(self):
+        """proximity.py's answer to the question; a Mantella without it says only the first part."""
+        yield 0.05
+        self.dicts.append({"mantella_reply_type": "mantella_init_completed"})
+        if self.answers:
+            self.dicts[-1]["coop_saving"] = "yes" if self.talk.saving else "no"
+        if self.listens:
+            self.go(self.watch.run(self.listens, len(self.dicts) - 1))
+
+    def listener(self):
+        """OnSpellCast in MantellaListenerScript.psc: a second later, talk to whoever is near if nobody was hit."""
+        yield 1.0
+        if not self.talk.running:
+            near = [n for n in self.nearby if n.meters <= self.talk.repository.radiantdistance]
+            if near:
+                self.said.append("Starting conversation...")
+                self.talk.start()
+                self.talk.startconversation([self.me, *near])
 
     def method(self, obj, name, args):
         if obj is self.watch:
-            assert name == "registerforsingleupdate"
-            self.next_update = self.now + args[0]
+            if name == "registerforsingleupdate":
+                self.next_update = self.now + args[0]
+            elif name == "registerformodevent":
+                assert args[0] == "SKSE_HTTP_OnHttpReplyReceived" and args[1].lower() in self.watch.pex["states"][""]
+                self.listens = args[1]
+            else:
+                assert (name, args) == ("unregisterformodevent", ["SKSE_HTTP_OnHttpReplyReceived"])
+                self.listens = None
             return None
         if isinstance(obj, Actor):
             if name == "getdistance":
@@ -201,20 +281,33 @@ class Game:
 
     def wait(self, seconds: float):
         end = self.now + seconds
-        while self.next_update <= end:
-            self.now, self.next_update = self.next_update, None
-            self.watch.run("OnUpdate")
-            assert self.next_update, "the script stopped updating itself"
+        while True:
+            script = min(self.waiting, default=(end + 1, 0, None))
+            if min(self.next_update, script[0]) > end:
+                break
+            if self.next_update <= script[0]:
+                self.now, self.next_update = self.next_update, None
+                self.go(self.watch.run("OnUpdate"))
+                assert self.next_update, "the script stopped updating itself"
+            else:
+                self.waiting.remove(script)
+                self.now = script[0]
+                self.go(script[2])
         self.now = end
 
-    def cast_on(self, npc):
-        self.spell.run("OnEffectStart", npc, self.me)
+    def cast_on(self, npc, caster=None):
+        """The spell hits npc (nobody: None). The game tells the listener about your own casts only."""
+        if not caster:
+            self.go(self.listener())
+        if npc:
+            self.go(self.spell.run("OnEffectStart", npc, caster or self.me))
 
 
 def talking(*people) -> Game:
     g = Game()
     for p in people:
         g.cast_on(p)
+        g.wait(1)
     g.wait(5)
     assert g.talk.running and g.talk.people == [g.me, *people]
     g.said.clear()
@@ -226,16 +319,114 @@ def test_starts_only_near():
     assert g.talk.repository.radiantdistance == 8.0, "Mantella's 20 m becomes 8 m"
     far = Actor("Lydia", 8.1)
     g.cast_on(far)
-    assert not g.talk.running and not g.talk.people and g.said == ["Lydia is too far away to talk to."], g.said
+    assert not g.talk.started and not g.talk.people and g.said == ["Lydia is too far away to talk to."], g.said
     far.meters = 7.9
+    g.wait(5)
     g.cast_on(far)
     assert g.talk.running and g.talk.people == [g.me, far] and g.said[1:] == ["Starting conversation..."]
     other = Actor("Ysolda", 30.0)
     g.cast_on(other)
-    assert other not in g.talk.people, "joining a conversation needs the same distance"
+    g.wait(5)
+    assert g.talk.people == [g.me, far], "joining a conversation needs the same distance"
     other.meters = 3.0
     g.cast_on(other)
+    g.wait(1)
     assert other in g.talk.people and g.said[-1] == "Adding Ysolda to conversation..."
+    assert g.talk.running and g.talk.started == [["Lydia"]]
+
+
+def test_refused_cast_starts_nothing():
+    far, near = Actor("Lydia", 30.0), Actor("Nazeem", 3.0)
+    g = Game()
+    g.nearby = [near]
+    g.cast_on(None)
+    g.wait(5)
+    assert g.talk.started == [["Nazeem"]], "a cast that hits nobody still starts a group, as Mantella means it to"
+    g = Game()
+    g.nearby = [near]
+    for _ in range(3):   # impatient
+        g.cast_on(far)
+        g.wait(0.7)
+    g.wait(10)
+    assert not g.talk.started and not g.talk.running and set(g.said) == {"Lydia is too far away to talk to."}, g.said
+    g.cast_on(far)
+    g.wait(1.5)
+    g.cast_on(near)   # at once somebody who is near
+    g.wait(20)
+    assert g.talk.started == [["Nazeem"]] and g.talk.running and g.talk.people == [g.me, near]
+    g.talk.endconversation()
+    g.talk.saved()
+    g.said.clear()
+    g.cast_on(far)
+    g.wait(0.5)
+    g.talk.addactorstoconversation([g.me, near])   # through the dialogue menu, into a conversation that isn't one
+    g.wait(5)
+    assert not g.talk.running and not g.talk.people and g.said[-1] == "Conversation ended."
+
+
+def test_refused_while_the_last_one_ends():
+    far, near = Actor("Lydia", 30.0), Actor("Nazeem", 3.0)
+    g = talking(near)
+    g.nearby = [near]
+    g.talk.endconversation()
+    g.cast_on(far)
+    g.wait(0.5)
+    g.talk.saved()   # before Mantella looks for somebody near
+    g.wait(5)
+    assert g.talk.started == [["Nazeem"]] and not g.talk.running
+
+
+def test_cast_while_saving():
+    a, b, c = Actor("Lydia", 2.0), Actor("Ysolda", 2.0), Actor("Nazeem", 2.0)
+    g = talking(a)
+    g.talk.endconversation()
+    g.cast_on(b)
+    g.wait(3)
+    assert g.said == ["One moment: the last conversation is still being saved."] and b not in g.talk.people
+    g.cast_on(c)   # changed your mind
+    g.wait(3)
+    g.talk.saved()
+    g.wait(3)
+    assert g.talk.started == [["Lydia"], ["Nazeem"]] and g.talk.people == [g.me, c]
+    assert g.said[1:] == ["Conversation ended.", "Starting conversation..."] and not g.listens
+    g.talk.endconversation()
+    g.said.clear()
+    g.cast_on(a)
+    g.wait(60)   # a very slow PC
+    assert g.said[1:] == ["Still saving the last conversation. Try again in a moment."] and len(g.talk.started) == 2
+    g.talk.saved()
+    g.cast_on(a)
+    g.wait(3)
+    assert g.talk.started[2:] == [["Lydia"]]
+    g.talk.endconversation()
+    g.cast_on(b)
+    g.wait(3)
+    b.meters = 30.0   # they walked on while you waited
+    g.talk.saved()
+    g.wait(3)
+    assert len(g.talk.started) == 3 and g.said[-1] == "Ysolda is too far away to talk to."
+
+
+def test_mantella_without_the_fix():
+    a, b = Actor("Lydia", 2.0), Actor("Ysolda", 2.0)
+    g = talking(a)
+    g.answers = False
+    g.cast_on(b)
+    g.wait(3)
+    assert g.talk.people == [g.me, a, b]
+    g.plugin = False   # switched off in Mod Organizer
+    g.cast_on(b)
+    assert "Turn it on in Mod Organizer" in g.said[-1]
+
+
+def test_the_other_players_spell():
+    npc, friend = Actor("Lydia", 2.0), Actor("Friend", 1.0)
+    g = Game()
+    g.cast_on(npc, friend)
+    npc.meters = 40.0
+    g.cast_on(npc, friend)
+    g.wait(5)
+    assert not g.talk.started and not g.said, "Skyrim Together repeats it on this PC, but it is theirs"
 
 
 def test_ends_when_you_walk_away():
@@ -259,7 +450,7 @@ def test_ends_when_you_walk_away():
     assert g.talk.ends == 1, "asked once"
     g.talk.saved()
     g.wait(30)
-    assert g.talk.ends == 1 and len(g.said) == 1
+    assert g.talk.ends == 1 and len(g.said) == 2
 
 
 def test_next_conversation_is_watched_too():
@@ -343,8 +534,6 @@ def test_compiler_matches_mantella():
         code = pex["states"][""]["oneffectstart"]["code"]
         return [[op, *map(plain, args)] for op, *args in code if op not in ("assign", "array_setelement")]
     assert calls(papyrus.read_pex(papyrus.compile_script(source))) == calls(papyrus.read_pex((scripts / "MantellaEffectScript.pex").read_bytes()))
-    ours = papyrus.read_pex(papyrus.compile_script((mantella_range.SRC / "MantellaEffectScript.psc").read_text()))
-    assert calls(ours)[-len(calls(papyrus.read_pex(papyrus.compile_script(source)))):] == calls(papyrus.read_pex(papyrus.compile_script(source))), "ours is theirs with the check in front"
     return None
 
 

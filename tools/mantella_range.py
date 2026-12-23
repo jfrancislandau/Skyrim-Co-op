@@ -4,13 +4,14 @@
   python -I tools/mantella_range.py --check    # build twice and compare first
   python -I tools/mantella_range.py --out DIR  # build somewhere else, touching neither MO2 nor the recorded sha256
 
-It writes a light plugin with one quest, the script that watches the distance during a conversation
-(tools/mantella-range/CoopMantellaRange.psc) and Mantella's own MantellaEffectScript with a distance check at the start
-(it replaces Mantella's file, so this mod must be above Mantella in Mod Organizer). tools/papyrus.py compiles both.
+It writes a light plugin with one quest, its script that checks the distance at the start of a conversation and watches it
+from then on (tools/mantella-range/CoopMantellaRange.psc), and a MantellaEffectScript that hands the Mantella spell to that
+quest (it replaces Mantella's file, so this mod must be above Mantella in Mod Organizer). tools/papyrus.py compiles both.
 What they do is in the scripts and in MANTELLA.md. Test: python -I tools/tests/test_mantella_range.py
 
-It stops if a Mantella update changed that script: then put the distance check into the new one, and check that
-MantellaConversation.psc and MantellaRepository.psc still have what CoopMantellaRange.psc uses.
+It stops if a Mantella update changed that script: then SpellHit in CoopMantellaRange.psc must do what the new one does.
+Check too that MantellaConversation.psc, MantellaRepository.psc and OnSpellCast in MantellaListenerScript.psc still work as
+CoopMantellaRange.psc expects.
 """
 from __future__ import annotations
 
