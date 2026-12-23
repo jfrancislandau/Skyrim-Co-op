@@ -896,6 +896,13 @@ def test_nothing_unusual(t: Path):
         checked = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here.default / "tools" / "update.ps1"), "-Check"], env=here.env,
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=0x08000000)
         assert checked.returncode == 0 and json.loads((here.default / ".work" / "update-check.json").read_text())["notes"].startswith("A first page."), checked
+        # GitHub serves the last release for a while after a new one: this PC has the new one already, so there is no update
+        for has, code in (("20261224-1159-bbbbbbbbbbbb", 3), ("20261224-1201-bbbbbbbbbbbb", 0), ("20270101-0000-bbbbbbbbbbbb", 0)):
+            state.write_text(json.dumps({**json.loads(state.read_text()), "release": has}))
+            checked = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here.default / "tools" / "update.ps1"), "-Check"], env=here.env,
+                                     capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=0x08000000)
+            told = json.loads((here.default / ".work" / "update-check.json").read_text(encoding="utf-8-sig"))
+            assert (checked.returncode, told["available"], told["error"]) == (code, code == 3, None), (has, checked, told)
 
 
 def test_moved(t: Path):

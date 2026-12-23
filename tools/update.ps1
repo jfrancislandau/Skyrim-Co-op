@@ -1149,7 +1149,11 @@ try {
     $news = Format-Notes ([string]$rel.notes)
 
     if ($Check) {
-        $avail = $latest -ne $installed
+        # Release names start with their date and time. GitHub can serve the last release for some minutes after a new one is out:
+        # a PC that has the new one isn't told that the old one is an update.
+        $named = '^\d{8}-\d{4}-'
+        $older = $latest -match $named -and $installed -match $named -and [string]::CompareOrdinal($latest, 0, $installed, 0, 13) -lt 0
+        $avail = $latest -ne $installed -and -not $older
         Write-Json $CheckFile @{ checked = (Get-Date).ToString('s'); latest = $latest; latest_built = $rel.built
                                 notes = $news; installed = $installed; available = $avail; error = $null }
         if ($avail) { Write-Host "Update available: $latest (this PC has $installed)"; exit 3 }

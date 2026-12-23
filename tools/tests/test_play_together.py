@@ -282,6 +282,14 @@ def windows(shots: Path) -> None:
     d.click(l, "No")
     d.sees(l, "You need your friend's invite first.")
     d.click(l, "OK")
+    # Play asks about the update once, not again before the invite
+    d.click(l, "Play")
+    d.sees(l, "An update is out")
+    d.click(l, "No")
+    d.sees(l, "only one of you clicks This PC hosts")
+    d.click(l, "My friend hosts")
+    d.sees(l, "You need your friend's invite first.")
+    d.click(l, "OK")
     # after an update it speaks only of this PC
     (own.d / "tools" / "friend-setup-window.ps1").write_text("Start-Sleep 5\nexit 0\n")
     d.click(l, "Update")

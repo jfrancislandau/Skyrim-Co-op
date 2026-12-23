@@ -790,7 +790,7 @@ function Invoke-Play {
         }
     }
     if ($mode -eq 'host') { Start-HostJob $false; return }
-    if (-not (Get-JoinTarget)) { Invoke-Join; return }
+    if (-not (Get-JoinTarget)) { Invoke-Join -Asked; return }
     Set-Mode 'join'
     Start-Game 'join'
 }
@@ -851,8 +851,8 @@ function Read-Invite([string]$Text) {
     $inv.follow = $Text -match 'Leader:\s*the sender'
     return $inv
 }
-function Invoke-Join {
-    if (-not (Test-Ready)) { return }
+function Invoke-Join([switch]$Asked) {   # Asked: Play has just asked about the update
+    if (-not $Asked -and -not (Test-Ready)) { return }
     $saved = Get-JoinTarget
     $default = ''
     if ($saved) { $default = [string]$saved.host }

@@ -1299,7 +1299,8 @@ def cmd_install(a) -> int:
         else:
             print("rebuilding the BodySlide body meshes with the makers' groups and presets (1-2 minutes) ...", flush=True)
             if run_skymod("bodyslide").returncode != 0:
-                sys.exit("BodySlide rebuild failed (see above)")
+                sys.exit("BodySlide could not build the body meshes (the reason is above). If a message of Mod Organizer or BodySlide is open, "
+                         "read it and close it, then try again. An antivirus program can be what stops them.")
             if run_skymod("build").returncode != 0:  # enables the now-filled BodySlide Output mod
                 sys.exit("skymod build failed (see above)")
     save_state(installed_kit=info["kit_id"], verified_kit=None, identical=None, applied_overrides=sorted(current))
