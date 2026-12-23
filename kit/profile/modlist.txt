@@ -6,6 +6,7 @@
 +SkyUI System Menu Order
 +STR Behavior Configs
 +Loot Patches
++Co-op Friend Compass
 +Co-op Conflict Resolution
 +BodySlide Output
 +Pandora Output

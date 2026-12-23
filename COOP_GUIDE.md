@@ -93,7 +93,15 @@ Use this when the usual host's connection can't take visitors, for example a pho
 
 ## Seeing each other
 
-Skyrim Together has **no player markers on the world map or compass**. Use these instead:
+Skyrim Together has no player markers of its own. **Co-op Friend Compass** (made for this setup) adds them: your friends
+are on your compass and map as quest arrows, with their name and distance when you look towards them.
+- It works by itself once you are connected. You are always in one party (auto-join), so everyone connected is marked.
+- **Near you** (up to about 120-170 m outdoors, or in the same interior) the marker follows them.
+- **Further away, or behind a door**, Skyrim Together doesn't tell your game where they are. The marker then stays where
+  they were last seen, named "(last seen)", so it leads you to the door they took. It goes away after 10 minutes.
+- **To switch it off**, open the journal, go to Miscellaneous and untick your friend's name. Tick it to get it back.
+
+Further apart than that, use these:
 - **F4**: your partner glows through walls.
 - **Custom map markers are shared with the party**: drop one where you are and your partner sees it (use the outdoor map).
 - **F2 > Player Manager > Teleport to player.**
@@ -113,7 +121,7 @@ Skyrim Together has **no player markers on the world map or compass**. Use these
 | Immersive Citizens | Installed, stay near the leader (NPC AI runs on the leader's PC) |
 | Movement | True Directional Movement (has an official STR sync config), TK Dodge, Leviathan sprint animation |
 | Pretty combat | BFCO + SCAR + Elden Rim movesets + Precision + Simple Timed Block |
-| See each other on map | Not possible in STR. Workarounds above. |
+| See each other on map | Co-op Friend Compass: friends near you are on the compass and map, and where you last saw them when they are further away. See [Seeing each other](#seeing-each-other). |
 | BethINI | Settings written for your 4K/4090; BethINI Pie can fine-tune per player |
 | Engine fixes | Bug Fixes SSE, Engine Fixes 7, Scrambled Bugs, po3 Tweaks, USSEP 4.3.9c |
 | More items / loot | WACCF, Heavy Armory, Immersive Armors, Armor Variants Expansion, Zim's Artifacts, Open World Loot, Rich Skyrim Merchants (2x merchant gold). The **Loot Patches** mod merges every mod's leveled lists, so the new items actually drop, and routes them through OWL's loot tables (`tools\loot_patches.py`) |

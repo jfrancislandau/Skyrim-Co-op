@@ -3527,6 +3527,13 @@
       "tool": "python -I tools/conflict_resolution.py (Mutagen generator tools/LootPatchers/src/ccr; deterministic, sha256 in modlist/conflict-resolution.sha256). Rebuild after any plugin change, before the loot patches; keep it just above LeveledListResolver.esp."
     },
     {
+      "id": "coop-friend-compass",
+      "mo2_name": "Co-op Friend Compass",
+      "generated": true,
+      "enabled": true,
+      "tool": "python -I tools/friend_compass.py --check (light plugin from tools/LootPatchers/src/compass, script compiled by tools/papyrus.py; deterministic, sha256 in modlist/friend-compass.sha256). Offline test: tools/tests/test_friend_compass.py. After a Skyrim Together update, check that scripts still have SkyrimTogetherUtils.IsRemotePlayer. Its plugin sits just above Co-op Conflict Resolution.esp."
+    },
+    {
       "id": "loot-patches",
       "mo2_name": "Loot Patches",
       "generated": true,
