@@ -56,17 +56,18 @@ static void Arithmetic() {
 struct Watch {
     Corpses corpses;
     double now = 1000;
-    std::vector<double> solid, right, back;  // when it said what, in seconds since the start
+    std::vector<double> solid, right, shift, back;  // when it said what, in seconds since the start
     void For(double seconds, const Corpse& c, std::uint32_t id = 7) {
         for (const double end = now + seconds; now < end; now += 0.2) {
             const Do what = corpses.Look(id, c, now);
             if (what == Do::MakeSolid) solid.push_back(now - 1000);
             if (what == Do::PutRight) right.push_back(now - 1000);
+            if (what == Do::Shift) shift.push_back(now - 1000);
             if (what == Do::BringBack) back.push_back(now - 1000);
             corpses.Forget(now);
         }
     }
-    int Said() const { return int(solid.size() + right.size() + back.size()); }
+    int Said() const { return int(solid.size() + right.size() + shift.size() + back.size()); }
 };
 static Corpse Lying(float apart, int solid = 18, float speed = 0) { return {{100, 200, 30}, 18, solid, apart, speed}; }
 
@@ -75,6 +76,36 @@ static void WhenToDoWhat() {
     { Watch w; w.For(3600, Lying(29.9f)); CHECK(w.Said() == 0); }
     { Watch w; w.For(3600, {{100, 200, 30}, 18, 18, 8, 0, 59}); CHECK(w.Said() == 0); }
     { Watch w; w.For(3, {{100, 200, 30}, 18, 18, 8, 0, 61}); CHECK(w.right.size() == 1); }  // its middle fits, its feet don't
+    {   // what is seen turns along each time: two goes in an hour, whatever the owner's body does meanwhile
+        Watch w;
+        Corpse turned{{100, 200, 30}, 18, 18, 8, 0, 130};
+        for (int i = 0; i < 12; i++) turned.ref.x += 50 * (i % 3 == 0), w.For(300, turned);
+        CHECK(w.right.size() == 2 && w.Said() == 2);
+        turned.apart = 31, w.For(70, turned);  // but its middle must stay in reach
+        CHECK(w.right.size() == 2 && w.shift.size() >= 1 && w.shift.size() == size_t(w.Said()) - 2);
+    }
+    {   // only turning it counts as a turn, and the pauses go on growing when the owner's body is moved
+        Watch w;
+        w.For(60, Lying(0, 0)), w.For(60, {{100, 200, 30}, 18, 18, 0, 0, 0, 410});
+        CHECK(w.solid.size() > 3 && w.back.size() >= 1 && w.right.empty());
+        w.For(130, Lying(197));
+        CHECK(w.right.size() >= 2);
+        const int said = w.Said();
+        Corpse moved = Lying(197);
+        for (int i = 0; i < 20; i++) moved.ref.x += 50, w.For(16, moved);
+        CHECK(w.Said() - said >= 4 && w.Said() - said <= 6);  // 320 seconds, 64 between two
+    }
+    {   // the reference stays in its place but still turns: the owner's body rolls
+        Watch w;
+        Corpse c = Lying(150);
+        for (int i = 0; i < 40; i++) c.turn = std::remainder(3 + 0.15f * i, 6.2831853f), w.For(0.4, c);
+        CHECK(w.Said() == 0);
+        w.For(2.5, c);
+        CHECK(w.right.size() == 1);
+        Watch still;  // a hair to either side of the turn where the number jumps
+        for (int i = 0; i < 40; i++) c.turn = i % 2 ? 3.14f : -3.14f, still.For(0.4, c);
+        CHECK(still.Said() >= 2);
+    }
     { Watch w; w.For(3600, {{100, 200, 30}, 18, 18, 8, 0, 20, 99}); CHECK(w.Said() == 0); }
     { Watch w; w.For(3, {{100, 200, 30}, 18, 18, 0, 0, 0, 410}); CHECK(w.back.size() == 1 && w.Said() == 1); }  // both elsewhere
     { Watch w; w.For(3, {{100, 200, 30}, 18, 18, 0, 200, 0, 410}); CHECK(w.Said() == 0); }                    // and still rolling
@@ -84,9 +115,9 @@ static void WhenToDoWhat() {
         w.For(3, Lying(197));
         CHECK(w.right.size() == 1 && w.right[0] >= 2 && w.right[0] < 2.5);
         w.For(3600, Lying(197));
-        CHECK(w.solid.empty() && w.right.size() > 50 && w.right.size() < 65);
-        for (size_t i = 2; i < w.right.size(); i++) CHECK(w.right[i] - w.right[i - 1] >= w.right[i - 1] - w.right[i - 2] - 0.3);
-        CHECK(w.right[1] - w.right[0] < 2.5);
+        CHECK(w.solid.empty() && w.back.empty() && w.right.size() == 2 && w.shift.size() > 50 && w.shift.size() < 63);
+        CHECK(w.right[1] - w.right[0] < 2.5 && w.shift[0] - w.right[1] > 3.5 && w.shift[0] - w.right[1] < 4.5);
+        for (size_t i = 2; i < w.shift.size(); i++) CHECK(w.shift[i] - w.shift[i - 1] >= w.shift[i - 1] - w.shift[i - 2] - 0.3);
     }
     { Watch w; w.For(3, Lying(197)); w.For(600, Lying(4)); CHECK(w.right.size() == 1); }  // once was enough
     {   // the owner's body is still falling, so its place here still changes
@@ -96,7 +127,7 @@ static void WhenToDoWhat() {
         w.For(2.5, {{100, 200, 100}, 18, 18, 300, 0});
         CHECK(w.right.size() == 1);
     }
-    { Watch w; for (int i = 0; i < 100; i++) w.For(0.2, {{100 + (i % 2) * 2.f, 200, 30}, 18, 18, 90, 0}); CHECK(w.right.size() >= 3); }  // a tremble is no fall
+    { Watch w; for (int i = 0; i < 100; i++) w.For(0.2, {{100 + (i % 2) * 2.f, 200, 30}, 18, 18, 90, 0}); CHECK(w.Said() >= 3); }  // a tremble is no fall
     {   // the solid part rolls on: wait for it, but not for ever
         Watch w;
         w.For(6, Lying(150, 18, 300));

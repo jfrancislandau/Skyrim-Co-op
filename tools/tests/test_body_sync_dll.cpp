@@ -336,7 +336,7 @@ static void Measure(Npc& mine, Npc& theirs, void* sink) {
     CHECK(LogText(L"SameBodies.log").empty());  // the first game on this PC has that one open
     const std::string log = LogText(L"SameBodies-2.log");
     CHECK(Count(log, "MEASURING: SameBodies.test is there") == 1);
-    CHECK(Count(log, "0001A6A5 is solid 70 units from where it is seen\n") >= 3 && Count(log, "0001A6A5 is seen but not solid\n") >= 1);
+    CHECK(Count(log, "0001A6A5 is solid 70 units from where it is seen, its middle 70\n") >= 3 && Count(log, "0001A6A5 is seen but not solid\n") >= 1);
     CHECK(Count(log, "'CharacterBumper' bhkSPCollisionObject > bhkSimpleShapePhantom; bone") == 4);  // both, twice
     CHECK(Count(log, "'NPC COM' bhkBlendCollisionObject > bhkRigidBodyT; motion 1, layer 0; bone") == 4);
     CHECK(Count(log, "'Weapon  (00013790)' bhkAttachmentCollisionObject > bhkRigidBody") == 4);
@@ -435,6 +435,26 @@ int main(int, char** argv) {
     theirs.Lie(1975, true), g_moved = g_locks = 0, Run(20);
     CHECK(g_moved == 5 && g_locks == 1 && theirs.LiesAt(2000));
 
+    // what is seen may turn along each time: after two goes it is left lying the other way round
+    theirs.loaded = false, Run(1), theirs.loaded = true, g_moved = 0;
+    for (int i = 1; i <= 2; i++) {
+        theirs.Lie(1975, true), Run(6);
+        CHECK(g_moved == 5 * i && theirs.LiesAt(2000));
+    }
+    theirs.Lie(1975, true), Run(300);
+    CHECK(g_moved == 10);
+    theirs.Lie(1940, true), Run(10);  // until its middle slips away: that is put back, turned as it is
+    CHECK(g_moved == 15 && std::fabs(theirs.Place(0)[0] / kScale - 2000) < 0.1f && std::fabs(theirs.Place(4)[0] / kScale - 2000) < 0.1f);
+    CHECK(std::fabs(theirs.Place(4)[1] / kScale - 240) < 0.1f && std::fabs(theirs.Turn(4)[2] - 0.98994949f) < 0.001f);
+
+    // the owner's body still rolls in its place: only the reference's turn shows it
+    theirs.loaded = false, Run(1), theirs.loaded = true;
+    theirs.Lie(2600), g_moved = 0;
+    for (int i = 0; i < 10; i++) At<float>(theirs.actor, 0x50) += 0.5f, Run(1);
+    CHECK(g_moved == 0);
+    Run(2);
+    CHECK(g_moved == 5 && theirs.LiesAt(2000));
+
     // seen and solid agree, but both are elsewhere: back to the reference, which is at 2000 200 30, with the turn it has
     theirs.loaded = false, Run(1), theirs.loaded = true;
     theirs.Lie(2400), theirs.Show(2400), g_moved = 0, Run(3);
@@ -515,7 +535,8 @@ int main(int, char** argv) {
     }
     const std::string log = LogText(L"SameBodies.log");
     CHECK(Count(log, "0001A6A5 is seen but not solid: the game won't have it") == 6 && Count(log, "0001A6A5 is seen but not solid: making it so") == 3);
-    CHECK(Count(log, "00002003 is solid 400 units from where it is seen: put right") == 1);
+    CHECK(Count(log, "00002003 is solid 400 units from where it is seen, its middle 400: put right") == 1);
+    CHECK(Count(log, "0001A6A5 is solid 108 units from where it is seen, its middle 60: shifted") == 1);
     CHECK(Count(log, "MEASURING") == 0 && Count(log, "ERROR") == 0);
     CHECK(untouched.substr(0, 0xC8) == std::string(mine.actor.bytes, 0xC8));
 

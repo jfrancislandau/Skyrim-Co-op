@@ -210,6 +210,7 @@ bool IsBody(Actor* actor) {
 Corpse Look(Actor* actor, const std::vector<Bone>& bones) {
     Corpse c;
     c.ref = {actor->pos.x, actor->pos.y, actor->pos.z};
+    c.turn = actor->rot.z;
     c.parts = int(bones.size());
     WorldLock lock(actor, false);
     for (const Bone& bone : bones) {
@@ -255,7 +256,7 @@ bool MakeSolid(Actor* actor, const std::vector<Bone>& bones) {
 // The solid body goes to where the seen one is, in one piece: its parts keep their places among each other. Now and then
 // what is seen has gone along with the solid part; then both go back to the reference. That is the middle of the body as
 // it lies for its owner: there, the game keeps the two together.
-void PutRight(Actor* actor, const std::vector<Bone>& bones, bool back) {
+void Move(Actor* actor, const std::vector<Bone>& bones, Do how) {
     typedef void (*Set2_t)(void*, float*, float*);
     typedef void (*Set_t)(void*, float*);
     WorldLock lock(actor, true);
@@ -266,7 +267,8 @@ void PutRight(Actor* actor, const std::vector<Bone>& bones, bool back) {
         if (!lock.Holds(bone)) continue;
         if (!middle) {
             middle = &bone, from = Solid(bone), to = Seen(bone);
-            if (back) to.at = {actor->pos.x, actor->pos.y, actor->pos.z};
+            if (how != Do::PutRight) to.turn = from.turn;
+            if (how == Do::BringBack) to.at = {actor->pos.x, actor->pos.y, actor->pos.z};
         }
         const Seat seat = Along(from, to, Solid(bone));
         alignas(16) float place[4] = {seat.at.x * scale, seat.at.y * scale, seat.at.z * scale, 0};
@@ -309,10 +311,12 @@ void Step() {
                 const bool taken = !g_measure && MakeSolid(actor, bones);
                 Log("%08X is seen but not solid%s", actor->formID, g_measure ? "" : taken ? ": making it so" : ": the game won't have it");
             } else {
-                const bool back = what == Do::BringBack;
-                Log("%08X is %s %.0f units from where it %s%s", actor->formID, back ? "seen" : "solid", back ? c.astray : c.worst,
-                    back ? "should be" : "is seen", g_measure ? "" : back ? ": brought back" : ": put right");
-                if (!g_measure) PutRight(actor, bones, back);
+                if (what == Do::BringBack)
+                    Log("%08X is seen %.0f units from where it should be%s", actor->formID, c.astray, g_measure ? "" : ": brought back");
+                else
+                    Log("%08X is solid %.0f units from where it is seen, its middle %.0f%s", actor->formID, c.worst, c.apart,
+                        g_measure ? "" : what == Do::PutRight ? ": put right" : ": shifted");
+                if (!g_measure) Move(actor, bones, what);
             }
         }
     }

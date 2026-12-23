@@ -65,15 +65,25 @@ struct Corpse {  // a dead actor that another PC owns, as it is here now
     float speed = 0;     // of its fastest part, units a second
     float worst = 0;     // like apart, for the part that is furthest off: the feet, when it lies the other way round
     float astray = 0;    // between the middle of the body you see and its reference: where it lies for its owner
+    float turn = 0;      // of its reference, in radians
 };
 
-enum class Do { Nothing, MakeSolid, PutRight, BringBack };  // to where it is seen; to its reference
+enum class Do {
+    Nothing,
+    MakeSolid,
+    PutRight,   // to where it is seen, turned like that
+    Shift,      // to where its middle is seen, turned as it is
+    BringBack,  // to its reference, turned as it is
+};
 
 struct Rules {
-    float moved = 5;      // a reference that moves less than this lies still
+    float moved = 5;      // a reference that moves less than this lies still,
+    float turned = 0.1f;  // and one that turns less than this
     double still = 2;     // seconds it must lie still first: before that the body is falling for its owner too
     float apart = 30;     // seen and solid closer than this is normal: up to 22 for a skeever that lies right
     float worst = 60;     // and this for a single part; rests of a repair are up to 40
+    int turns = 2;        // times it is turned. What is seen often turns along a moment later, so a third time never helped;
+                          // after that only its middle counts, which is enough for the crosshair to find it
     float astray = 100;   // up to 22 is normal
     float quiet = 50;     // the solid part has come to rest, more or less
     double patience = 8;  // seconds to wait for that
@@ -90,12 +100,16 @@ public:
         auto [it, fresh] = known.try_emplace(id);
         One& one = it->second;
         one.seen = now;
-        if (fresh || Distance(c.ref, one.ref) > rules.moved) one.ref = c.ref, one.since = now;
+        if (fresh || Distance(c.ref, one.ref) > rules.moved || std::fabs(std::remainder(c.turn - one.turn, 6.2831853f)) > rules.turned)
+            one.ref = c.ref, one.turn = c.turn, one.since = now;
         if (now - one.since < rules.still || now < one.next || c.parts == 0) return Do::Nothing;
-        const Do what = c.solid == 0 ? Do::MakeSolid : c.apart > rules.apart || c.worst > rules.worst ? Do::PutRight
+        const bool turn = one.turns < rules.turns;
+        const Do what = c.solid == 0 ? Do::MakeSolid
+                        : c.apart > rules.apart || (turn && c.worst > rules.worst) ? (turn ? Do::PutRight : Do::Shift)
                         : c.astray > rules.astray ? Do::BringBack : Do::Nothing;
         if (what == Do::Nothing) return what;
         if (what != Do::MakeSolid && c.speed > rules.quiet && now - (std::max)(one.since, one.next) < rules.patience) return Do::Nothing;
+        if (what == Do::PutRight) ++one.turns;
         one.pause = one.pause == 0 ? rules.pause : (std::min)(one.pause * 2, rules.longest);
         one.next = now + one.pause;
         return what;
@@ -109,7 +123,9 @@ public:
 private:
     struct One {
         Vec ref;
+        float turn = 0;
         double since = 0, seen = 0, next = 0, pause = 0;
+        int turns = 0;
     };
     const Rules rules;
     std::map<std::uint32_t, One> known;
