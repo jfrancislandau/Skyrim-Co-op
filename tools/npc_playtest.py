@@ -142,6 +142,9 @@ class Copy:
             shutil.copytree(SOFTWARE / "data", self.soft / "data", ignore=shutil.ignore_patterns("conversations"))
         # _internal is 580 MB that is only read: folder links, except for the two folders the project's fixes go into
         inside, whole = self.soft / "_internal", SOFTWARE / "_internal"
+        for d in (inside, inside / "gradio", inside / "coop_mantella"):
+            if d.is_junction():   # writing there would change the real mod
+                raise SystemExit(f"{d} is a link to the real Mantella: remove {self.root} first")
         if not (inside / "gradio" / "__init__.py").exists():
             (inside / "gradio").mkdir(parents=True)
             for here, there in ((inside, whole), (inside / "gradio", whole / "gradio")):
@@ -160,8 +163,8 @@ class Copy:
         (self.soft / "custom_user_folder.ini").write_text(f"[UserFolder]\ncustom_user_folder = {self.user}\n", encoding="utf-8")
 
     def start(self) -> None:
-        env = dict(os.environ)
-        env.pop("NoDefaultCurrentDirectoryInExePath", None)  # set by Claude's shell; it stops Mantella's helpers
+        # Claude's shell sets this one, which stops Mantella's helpers (lip files). Python gives names in capitals on Windows
+        env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
         env["TMP"] = env["TEMP"] = str(self.root / "temp")
         out = open(self.root / "console.txt", "wb")
         self.process = subprocess.Popen([str(self.soft / "Mantella.exe")], cwd=self.soft, env=env, stdin=subprocess.DEVNULL,
