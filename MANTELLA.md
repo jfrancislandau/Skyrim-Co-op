@@ -156,7 +156,9 @@ inside Mantella's voice folder.
   those restarts a voice change after about 130 lines would have hung too. A small fix inside Mantella.exe
   (`modlist\patches\mantella\coop_mantella\voice.py`) reads it. Mantella's window says `Co-op fix on: voice` once it has
   started; `NOT on` means that a Mantella update changed that part. A line that takes over 5 seconds
-  because the PC is very busy still gives the first message, but not every 16 lines. To undo the fix, remove its line from
+  because the PC is very busy still gives the first message, but not every 16 lines. The same fix makes
+  Mantella wait until Piper has closed a line's sound file. Without that, now and then a line was lost, and if it
+  was the last one of a reply, the NPC never answered again. To undo the fix, remove its line from
   the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
@@ -185,6 +187,11 @@ inside Mantella's voice folder.
   speakers matched Mantella's `.wav` files, and the host heard her. Mantella
   writes its voice files straight into `MO2\mods\Mantella` (config.ini's
   `skyrim_mod_folder`), not `overwrite`.
+- **The voice fix, tested without the game (2026-12-23)**, in private copies of the real Mantella.exe:
+  the 198 lines of a real session, then a voice change. As it was: a restart every 13 to 16 lines. With the fix: none, and
+  the voice change took 0.7 s. With the walk-away fix also on, a typed conversation with two NPCs had no time-outs,
+  the right voice for each, and lip files. Sound files that were kept open on purpose: as it was, every one of those
+  lines was lost; with the fix, none.
 - **Voice loudness step, tested without the game (2026-12-10):** 16 Mantella
   lines went from a median of -18.1 to -13.2 LUFS (+3.1 to +6.5 LU on ffmpeg's
   EBU R128 meter). The highest true peak was -0.4 dBTP, where Piper's own
@@ -192,11 +199,6 @@ inside Mantella's voice folder.
   showed the friend gets the same louder file. A line the game already holds
   open stays as written on the host, and the friend still gets the louder
   copy. Not heard in game yet.
-- **The voice fix, tested without the game (2026-12-23)**, in private copies of the real Mantella.exe:
-  the 198 lines of a real session, then a voice change. As it was: a restart every 13 to 16 lines. With the fix: none, and
-  the voice change took 0.7 s. With the walk-away fix also on, a typed conversation with two NPCs had no time-outs,
-  the right voice for each, and lip files. Repeat it with `python -I tools/tests/test_mantella_voice.py` (3 s, stand-ins) and
-  `tools/tests/mantella_voice_exe_test.py` (the real Mantella.exe, 1-2 minutes; see the top of the file).
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);

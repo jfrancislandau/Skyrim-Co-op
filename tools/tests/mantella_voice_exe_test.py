@@ -1,5 +1,5 @@
-"""Does the voice fix (coop_mantella/voice.py) work in the real Mantella.exe? Its own Piper class makes the lines, in three
-separate copies at once: as it was, with only the log pipe read, and with the whole fix. One to two minutes.
+"""Does the voice fix (coop_mantella/voice.py) work in the real Mantella.exe? Its own Piper class makes the lines, in four
+separate copies at once: three with one part of the fix left out, and one with the whole fix. Under two minutes.
 
   python -I tools/tests/mantella_voice_exe_test.py <folder with MO2> <empty work folder on the same drive> [lines.json]
 
@@ -27,8 +27,13 @@ VOICES = ("malenord", "femalenord")
 TEXTS = ["The road to the city is long and the night is cold, so stay close to the fire.",
          "Have you seen my brother? He went to the mine and never came back.",
          "Keep your blade sharp. There are wolves in the hills again.", "I have nothing more to say to you, traveler."]
-BENCH = r'''"""Test only: Mantella's Piper says one line, changes voice, says many lines, changes voice again; then Mantella stops."""
-import ctypes, json, os, time
+PARTS = {"log not read": "    piper.Piper._run_piper = run_piper\n",   # the line that switches the part on
+         "queue not emptied": "    piper.enqueue_output = enqueue_output\n",
+         "file not awaited": "    piper.Piper.tts_synthesize = tts_synthesize\n"}
+BENCH = r'''"""Test only: Mantella's Piper says one line, changes voice, says many lines, changes voice again. Then some lines whose sound
+file is opened as soon as Piper makes it and stays open for a while: without that, Mantella meets an open file only once in
+some hundred lines. Then Mantella stops."""
+import ctypes, json, os, threading, time, traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +47,13 @@ def memory(pid):
     return size[2] >> 20
 
 def apply():
+    try:
+        test()
+    except BaseException:
+        traceback.print_exc()   # to console.txt
+    os._exit(0)   # in any case before Mantella opens its web page
+
+def test():
     from src import utils
     from src.config.definitions.game_definitions import GameEnum
     from src.tts.piper import Piper
@@ -53,40 +65,48 @@ def apply():
                              lip_generation="disabled", game=GameEnum.SKYRIM, piper_path=utils.resolve_path() + "/piper")
     game = SimpleNamespace(game_name_in_filepath="skyrim", find_best_voice_model=lambda *a, **k: job["voices"][0])
     tts, at, restarts, options = Piper(config, game), [0], [], SynthesizationOptions(False, True)
-    make = tts.tts_synthesize
-    def make_and_close(text, file, options):
-        # Lines follow each other here without the pauses of a game, so about 1 in 800 was renamed while Piper still had the
-        # file open. Mantella then takes the leftover file for the next lines, and the count of restarts means nothing.
-        make(text, file, options)
-        for _ in range(200):
-            try:
-                return os.rename(file, file)   # Windows refuses this while the file is open
-            except PermissionError:
-                time.sleep(0.01)
-    tts.tts_synthesize = make_and_close
     restart = tts._restart_piper
     tts._restart_piper = lambda: (restarts.append(at[0]), restart())
     def say(voice, text):
         began = time.time()
-        tts.synthesize(voice, text, voice, voice, "en", options)
-        return time.time() - began
+        file = tts.synthesize(voice, text, voice, voice, "en", options)
+        return time.time() - began, file
     a, b = job["voices"]
-    result = {"start": say(a, job["texts"][0]), "change after 1 line": say(b, job["texts"][0])}
+    result = {"start": say(a, "Good morning to you.")[0], "change after 1 line": say(b, "Good morning to you.")[0]}
     used, times = memory(tts.process.pid), []
     for at[0], text in enumerate(job["texts"], 1):
-        times.append(say(b, text))
+        times.append(say(b, text)[0])
     at[0] = "voice change"
     result |= {"lines": len(times), "median": sorted(times)[len(times) // 2], "slowest": max(times), "queue": tts.q.qsize(),
-               "change after all": say(a, job["texts"][0]), "restarts at": restarts, "Piper MB": [used, memory(tts.process.pid)]}
+               "change after all": say(a, "Good morning to you.")[0], "Piper MB": [used, memory(tts.process.pid)]}
+    at[0], lost, slow = "held lines", 0, []
+    def hold(seconds):
+        while True:
+            try:
+                file = open(tts._voiceline_folder + "/out.wav", "rb")
+                break
+            except OSError:
+                time.sleep(0)
+        with file:
+            while os.fstat(file.fileno()).st_size < 100:
+                time.sleep(0)
+            time.sleep(seconds)
+    for n, seconds in enumerate(job["hold"]):
+        other = threading.Thread(target=hold, args=(seconds,), daemon=True)
+        other.start()
+        took, file = say(a, f"This is line {n}.")
+        slow.append(took)
+        lost += not os.path.exists(file)
+        other.join()
+    result |= {"held lines": len(slow), "lost": lost, "slowest held": max(slow, default=0), "restarts at": restarts}
     tts.process.kill()
     (here / "result.new").write_text(json.dumps(result), "utf-8")
     os.replace(here / "result.new", here / "result.json")
-    os._exit(0)
 '''
 
 
 class Copy:
-    def __init__(self, install: Path, root: Path, kind: str, texts: list[str]):
+    def __init__(self, install: Path, root: Path, kind: str, texts: list[str], hold: list[float]):
         self.root, self.result = root, None
         theirs, self.soft = install / "MO2/mods/Mantella" / SOFT, root / "Mantella" / SOFT
         for src in theirs.rglob("*"):
@@ -105,18 +125,17 @@ class Copy:
         if not (ours / "__init__.py").is_file():
             raise SystemExit("the recipe has no coop_mantella/__init__.py: merge pull request 12 first")
         fix = ours / "voice.py"
-        if kind == "as it was":
-            fix.unlink()
-        elif kind == "only the log read":
+        if kind in PARTS:
             text = fix.read_text(encoding="utf-8")
-            assert text.count("    piper.enqueue_output = enqueue_output\n") == 1
-            fix.write_text(text.replace("    piper.enqueue_output = enqueue_output\n", ""), encoding="utf-8")
+            assert text.count(PARTS[kind]) == 1
+            fix.write_text(text.replace(PARTS[kind], ""), encoding="utf-8")
         (ours / "zz_bench.py").write_text(BENCH, encoding="utf-8")
-        (root / "job.json").write_text(json.dumps({"voices": VOICES, "texts": texts}), encoding="utf-8")
+        (root / "job.json").write_text(json.dumps({"voices": VOICES, "texts": texts, "hold": hold}), encoding="utf-8")
         (self.soft / "custom_user_folder.ini").write_text(f"[UserFolder]\ncustom_user_folder = {root / 'user'}\n")
         (root / "user/config.ini").write_text(
             f"[Game]\ngame = Skyrim\nskyrim_mod_folder = {root / 'Mantella'}\n[LLM]\nllm_api = http://127.0.0.1:9/v1\nmodel = none\n"
-            "custom_token_count = 8192\n[TTS]\ntts_service = Piper\n[Startup]\nauto_launch_ui = False\nplay_startup_sound = False\n")
+            "custom_token_count = 8192\n[TTS]\ntts_service = Piper\n[Startup]\nauto_launch_ui = False\nplay_startup_sound = False\n"
+            "[Other]\nport = 4989\n")   # never the port of the installed one, not even if the test can't stop it in time
 
     def run(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}  # breaks lip files
@@ -129,6 +148,7 @@ class Copy:
             end = time.monotonic() + 400
             while time.monotonic() < end and exe.poll() is None and not done.exists():
                 time.sleep(0.2)
+            self.ended = "it ran too long" if exe.poll() is None else f"Mantella.exe ended with exit code {exe.returncode}"
         finally:
             subprocess.run(["taskkill", "/PID", str(exe.pid), "/T", "/F"], capture_output=True)
         if done.exists():
@@ -140,8 +160,9 @@ def main() -> int:
     if work.exists() and any(work.iterdir()):
         raise SystemExit(f"{work} is not empty")
     texts = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8")) if len(sys.argv) > 3 else TEXTS * 40
-    copies = {k: Copy(install, work / k.replace(" ", "-"), k, t) for k, t in
-              (("as it was", texts[:40]), ("only the log read", texts), ("fixed", texts))}
+    held = [0.2] * 10   # seconds
+    copies = {k: Copy(install, work / k.replace(" ", "-"), k, t, h) for k, t, h in
+              (("log not read", texts[:40], []), ("queue not emptied", texts, []), ("file not awaited", texts[:4], held), ("fixed", texts, held + [7]))}
     threads = [threading.Thread(target=c.run) for c in copies.values()]
     for t in threads:
         t.start()
@@ -149,15 +170,20 @@ def main() -> int:
         t.join()
     r = {k: c.result for k, c in copies.items()}
     for k, x in r.items():
-        print(k + ":", json.dumps({n: round(v, 2) if isinstance(v, float) else v for n, v in x.items()}) if x else "NO RESULT, see its console.txt")
+        print(k + ":", json.dumps({n: round(v, 2) if isinstance(v, float) else v for n, v in x.items()}) if x else f"NO RESULT: {copies[k].ended}; see its console.txt")
     if not all(r.values()):
         return 1
-    fixed, half = r["fixed"], r["only the log read"]
-    shown = len(r["as it was"]["restarts at"]) >= 2 and half["queue"] > 2 * len(texts) and half["change after all"] > fixed["change after all"] + 1
-    good = not fixed["restarts at"] and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
-    print("both faults show without the fix:", "yes" if shown else "NO: did Mantella change?")
+    fixed, unread, half, early = r["fixed"], r["log not read"], r["queue not emptied"], r["file not awaited"]
+    shown = {"Piper stands still": len(unread["restarts at"]) >= 2 and unread["slowest"] > 5,
+             "slow voice change": half["queue"] > 2 * len(texts) and half["change after all"] > fixed["change after all"] + 1,
+             "lost lines": early["lost"] >= 5}
+    # 7 seconds is over the limit of 5: one restart of Piper, and the line comes all the same
+    good = (fixed["restarts at"] == ["held lines"] and fixed["queue"] == 0 and fixed["change after all"] < fixed["change after 1 line"] + 1
+            and not fixed["lost"] and fixed["slowest held"] < 12)
+    for fault, seen in shown.items():
+        print(f"without its part of the fix, {fault}:", "yes" if seen else "NO: did Mantella change?")
     print("fixed copy:", "PASSED" if good else "FAILED")
-    return 0 if shown and good else 1
+    return 0 if all(shown.values()) and good else 1
 
 
 if __name__ == "__main__":
