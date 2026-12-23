@@ -64,7 +64,9 @@ def cutter() -> None:
     assert "leave my inn" not in text(quoting, marks='"') and "leave my inn" in text(quoting)   # why speech_start_indicators is empty
     two = nq.Cutter(["Alvor", "Sigrid"], "Aldric", acts, "", 6, 3).cut("(Aldric now says Hello, for us) Alvor: Good morning to you. Sigrid: The stew is not ready yet.")[0]
     assert [x["who"] for x in two] == ["Alvor", "Sigrid"], two
-    print("ok - cutting a reply: notes and ignored words are silent, actions, two speakers")
+    long = "(Aldric now says Hello. I'm new in town. Where can I find a bed?, for me) The Bannered Mare has beds for rent."
+    assert text(long) == "The Bannered Mare has beds for rent." and nq.Cutter(["Hulda"], "Aldric", acts, "", 4, 3, count_silent=True).cut(long)[0] == []
+    print("ok - cutting a reply: notes and ignored words are silent and not counted, actions, two speakers")
 
 
 def rules() -> None:
@@ -111,24 +113,45 @@ def chatter() -> None:
         def transform_to_text(messages): return "".join(m.text for m in messages)
     class ClientBase:
         async def streaming_call(self, messages, is_multi_npc, tools=None):
-            self.read = messages.get_openai_messages()
-            for part in self.reply:
+            self.read, self.asked = messages.get_openai_messages(), self.asked + 1
+            for part in self.reply if self.asked == 1 or not self.second else self.second:
                 yield part
 
-    for name in ("src", "src.llm"):
+    class Kind: SPEECH, NARRATION = "speech", "narration"
+    class max_count_sentences_parser:
+        counted = 0
+        def modify_sentence_content(self, sentence, last, settings):
+            self.counted += 1
+            return sentence, last
+    class Sentence:
+        def __init__(self, kind): self.sentence_type = kind
+
+    for name in ("src", "src.llm", "src.llm.output"):
         module(name)
     module("src.llm.client_base", ClientBase=ClientBase)
     module("src.llm.message_thread", message_thread=message_thread)
     module("src.llm.messages", UserMessage=UserMessage)
+    module("src.llm.output.max_count_sentences_parser", max_count_sentences_parser=max_count_sentences_parser)
+    module("src.llm.sentence_content", SentenceTypeEnum=Kind)
     path = PROJECT / "modlist" / "patches" / "mantella" / "coop_mantella" / "chatter.py"
     spec = importlib.util.spec_from_file_location("chatter", path)
     fix = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fix)
-    assert fix.NOTE.pattern == nq.NOTE.pattern, "npc_quick.py and chatter.py must agree"
+    assert (fix.NOTE.pattern, fix.ONLY_NOTE.pattern) == (nq.NOTE.pattern, nq.ONLY_NOTE.pattern), "npc_quick.py and chatter.py must agree"
+    for said, heard, want in (("(A now says Where is the inn, for me) Down the road.", "Where is the inn?", False), ("(A now says Where is the inn?, for me)", "Where is the inn?", True),
+                              ("(A now says My game froze, n", "My game froze.", False), ("Alvor: (A now says My game froze, n", "My game froze.", False),
+                              ("(A now says Who rules here?, n", "Where can I buy a sword?", True), ("(A now says that video I sent you, n", "Dude, did you see that video I sent you?", False),
+                              ("", "Hello.", False), ("Down the road.", "Where is the inn?", False)):
+        assert fix.unsure(said, heard) == nq.unsure(said, heard) == want, said
     fix.apply()
     client, talk = ClientBase(), message_thread()
+    counter = max_count_sentences_parser()
+    for kind in (Kind.NARRATION, Kind.NARRATION, Kind.SPEECH):
+        s = Sentence(kind)
+        assert counter.modify_sentence_content(s, None, None) == (s, None)
+    assert counter.counted == 1, "only what is said aloud counts"
 
-    def say(text: str, *reply: str, stop_after: int | None = None) -> list:
+    def say(text: str, *reply: str, stop_after: int | None = None, second: tuple[str, ...] = ()) -> list:
         async def go():
             out = []
             call = client.streaming_call(talk, False, tools=None)
@@ -139,7 +162,7 @@ def chatter() -> None:
                     break
             return out
         talk.all.append(UserMessage(text))
-        client.reply = [("content", r) for r in reply]
+        client.reply, client.second, client.asked = [("content", r) for r in reply], [("content", r) for r in second], 0
         return asyncio.run(go())
 
     assert say("Hello.", "(A now says ", "Hello, for me) ", "Hi.") == [("content", "(A now says "), ("content", "Hello, for me) "), ("content", "Hi.")]
@@ -151,7 +174,13 @@ def chatter() -> None:
     say("wondering.", "(A now says wondering, n", "x", stop_after=1)            # interrupted before the end: stays
     assert message_thread.transform_to_dict_representation(talk.all) == "Hello.Hi.Where is the inn?So I waswondering."
     assert message_thread.transform_to_text(talk.all) == "Hello.Hi.Where is the inn?So I waswondering."
-    print("ok - chatter fix: ignored words leave the talk and the memories, everything else stays")
+    talk.all.clear()
+    got = say("Who rules here?", "(A now says Who rules here?, for me)", second=("(A now says Who rules here, for me) The Jarl.",))
+    assert client.asked == 2 and got[-1][1].endswith("The Jarl.") and len(talk.all) == 1, got
+    say("Where can I buy a sword?", "(A now says Who rules here, n", second=("(A now says Who rules here, n",))   # asked once more, not for ever
+    say("My game froze.", "(A now says My game froze, n")
+    assert client.asked == 1 and message_thread.transform_to_text(talk.all) == "Who rules here?"
+    print("ok - chatter fix: ignored words leave the talk and the memories, everything else stays, and a note without an answer is asked again")
 
 
 def main() -> int:

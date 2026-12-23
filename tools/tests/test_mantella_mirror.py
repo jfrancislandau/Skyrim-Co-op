@@ -297,7 +297,9 @@ def voices_setup(root: Path) -> None:
     assert code == 0 and "updated" not in out, out
     m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"] = "2"    # an update of the project ...
     m.MANTELLA_SETTINGS["Prompts"]["memory_prompt"] = '"Remember \\# 50%% of it."'
-    ini.write_text(ini.read_text().replace("max_response_sentences_multi = 6", "max_response_sentences_multi = 9")   # ... and one by the player
+    ours = "max_response_sentences_multi = " + m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_multi"]
+    assert ours in cfg, cfg
+    ini.write_text(ini.read_text().replace(ours, "max_response_sentences_multi = 9")   # ... and one by the player
                    .replace("[TTS]", "[TTS]\nnumber_words_tts = 5"), newline="")
     people.write_text("[]")
     state["ctx"] = 8192
@@ -311,7 +313,7 @@ def voices_setup(root: Path) -> None:
     (d / ".work" / "mantella_settings.json").unlink()                    # set up before the project kept this record
     ini.write_text(ini.read_text().replace("max_response_sentences_multi = 9", "max_response_sentences_multi = 12"), newline="")
     code, out = run("backend")
-    assert "max_response_sentences_multi" in out and "max_response_sentences_multi = 6" in ini.read_text(), out
+    assert "max_response_sentences_multi" in out and ours in ini.read_text(), out
     print("ok - an update of the settings reaches a PC that is already set up, and the player's own choices stay")
     (d / EXE).rename(d / EXE.with_name("Mantella.exe.mohidden"))
     code, out = run("check", "--reply")

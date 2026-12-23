@@ -292,8 +292,10 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
         "llm_params": json.dumps({"max_tokens": 250, "stop": ["#", *NOT_FOR_ME], "reasoning_effort": "none",
                                   "temperature": 0.4, "top_p": 0.8, "presence_penalty": 0.5}),
         # Short turns: with 4 (12 for several NPCs) a third of the sentences were still unspoken when the player went on
-        "max_response_sentences_single": "4",  # the note counts as one
-        "max_response_sentences_multi": "6",
+        # The prompt keeps answers short. These are high because Mantella also counts the sentences of the silent note, which
+        # repeats the player's words: with 4, an NPC said nothing after three sentences in one go (chatter.py fixes that too)
+        "max_response_sentences_single": "8",
+        "max_response_sentences_multi": "10",
         # Empty: with the default (") only the words inside quotation marks are spoken when an NPC quotes the player
         "speech_start_indicators": "",
         "speech_end_indicators": "",
@@ -305,7 +307,9 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
     },
     "TTS": {
         "tts_service": "Piper",
-        "lip_generation": "Lazy",
+        # Not "Lazy": that makes none for the first sentence, half of what is said now that answers are short, and the game
+        # then moves the mouth with the file of an earlier line. Costs 0.2 to 0.3 seconds
+        "lip_generation": "Enabled",
         # MUST stay off for co-op: it plays the first line from Mantella.exe instead of in-game,
         # so Skyrim Together never sends that line to the partner.
         "fast_response_mode": "False",

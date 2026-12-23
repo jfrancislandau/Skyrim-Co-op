@@ -122,11 +122,11 @@ yourself stays (`config.ini.before-update` is the file as it was).
 | | `temperature: 0.4`, `presence_penalty: 0.5` | the model's own values (1 and 1.5) make it wander off and invent more |
 | | `stop` | ends the answer when its first note says that the words were not for the NPC |
 | Prompts | the project's own | what an NPC is told: see the comments at `PROMPT_SINGLE` in `tools\mantella_mirror.py` |
-| Max sentences per reply | 4, and 6 in a group | short turns. The hidden note counts as one |
+| Max sentences per reply | 8, and 10 in a group | only a limit for runaways: the prompt keeps answers short. Mantella also counts the hidden note, which repeats your words, so with 4 an NPC said nothing after you spoke three sentences in one go |
 | Speech indicators | empty | with Mantella's default, an NPC who quotes you says only the quoted words |
 | Character file | `coop_helgen.json` | Helgen's people before the dragon, in `Documents\My Games\Mantella\data\Skyrim\character_overrides` |
 | **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the other player never hears it |
-| Lip sync | Lazy | no lip file for the first sentence of each reply (saves ~0.3 s). Set *Enabled* for lip sync on every line |
+| Lip sync | Enabled | a lip file for every line. *Lazy* saves 0.2 to 0.3 s, but makes none for the first sentence, which is half of a short answer |
 | TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
@@ -134,9 +134,13 @@ can change anything except Fast Response Mode. `qwen3:14b` was measured on 2026-
 and is not better: 88% of answers without a fault against 90 to 93%, with about twice
 the graphics memory, and it repeats itself more.
 
-Mantella.exe also gets a small fix from the project
-(`modlist\patches\mantella\coop_mantella\chatter.py`): words that an NPC ignored are left
-out of the talk and of its memories. Mantella's window says `Co-op fix on: chatter` when it starts.
+Mantella.exe also gets two small fixes from the project (in `modlist\patches\mantella\coop_mantella`).
+Mantella's window says `Co-op fix on: answers` and `Co-op fix on: chatter` when it starts.
+- `chatter.py`: words that an NPC ignored are left out of the talk and of its memories, only
+  what is said aloud counts for the longest answer, and the model is asked again when it gives
+  its note but no answer.
+- `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
+  spoke until Mantella was started again.
 
 ### Trying out a change
 
@@ -150,9 +154,11 @@ python -I tools\npc_playtest.py score before mine
 python -I tools\npc_playtest.py show mine --faults
 python -I tools\npc_playtest.py ears                                # which words does an NPC take as meant for it?
 python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
+python -I tools\npc_playtest.py run more --quick --only t_guard,t_inn  # players who say several sentences in one go
 ```
 Without `--quick` it starts private copies of Mantella.exe (own port, settings and memories;
-your own are not touched). `--settings FILE.json` tries other settings, and
+your own are not touched, no sound, no microphone) and stops them when Skyrim starts. For honest
+answer times add `--copies 1 --lips`. `--settings FILE.json` tries other settings, and
 `log --day 2026-12-22` counts what went wrong in a real session, without showing what was said.
 
 ## Networking

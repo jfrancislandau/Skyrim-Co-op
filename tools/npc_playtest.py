@@ -55,9 +55,11 @@ def main_checkout() -> Path:
 
 PROJECT = main_checkout()
 SOFTWARE = PROJECT / "MO2" / "mods" / "Mantella" / "SKSE" / "Plugins" / "MantellaSoftware"
-FACEFX = PROJECT / "MO2" / "mods" / "Mantella" / "Sound" / "Voice" / "Processing"
+# the lip-file program and its data are in two mods; only Mod Organizer shows them in one folder
+FACEFX = [PROJECT / "MO2" / "mods" / mod / "Sound" / "Voice" / "Processing" / file
+          for mod, file in (("Mantella", "FaceFXWrapper.exe"), ("FonixData Lip Sync Fix", "FonixData.cdf"))]
 WORK = PROJECT / ".work" / "npc-playtest"
-FIRST_PORT = 4990  # copies use 4990, 4991 ...; the live Mantella has 4999
+FIRST_PORT = 5090  # copies use 5090, 5091 ... on 127.0.0.1; the live Mantella has 4999
 PLAYER = "Aldric"
 
 # What setup-host wrote until 2026-12-23. Kept so a new run can always be compared with the old settings.
@@ -93,6 +95,24 @@ def load_settings(which: str) -> dict[str, dict[str, str]]:
 
 # ---------------------------------------------------------------- private copies of Mantella
 
+QUIET_LINE = "import npc_playtest_quiet\n"
+QUIET = '''"""Only in private copies: no sound on the speakers (Mantella beeps at an error) and no microphone, whatever happens."""
+import sys, types
+from pathlib import Path
+import winsound
+
+
+def no(*args, **kwargs):
+    raise RuntimeError("a private copy of Mantella has no sound and no microphone")
+
+
+winsound.PlaySound = winsound.Beep = winsound.MessageBeep = lambda *a, **k: None
+fake = types.ModuleType("sounddevice")
+for name in ("InputStream", "OutputStream", "Stream", "RawInputStream", "RawOutputStream", "RawStream", "play", "rec", "playrec"):
+    setattr(fake, name, no)
+sys.modules["sounddevice"] = fake
+Path(__file__).with_suffix(".on").write_text("on")
+'''
 FIX_LINE = "import coop_mantella  # co-op fixes, see MANTELLA.md\n"   # how the recipe makes Mantella load the project's own Python
 
 
@@ -112,8 +132,8 @@ class Copy:
         self._make()
         private = {
             "Game": {"game": "Skyrim", "skyrim_mod_folder": str(self.mod)},
-            "TTS": {"piper_folder": str(SOFTWARE / "piper"), "facefx_folder": str(FACEFX), "fast_response_mode": "False",
-                    "lip_generation": "Lazy" if lips else "Disabled"},
+            "TTS": {"piper_folder": str(SOFTWARE / "piper"), "facefx_folder": str(self._facefx() if lips else self.root), "fast_response_mode": "False",
+                    **({} if lips else {"lip_generation": "Disabled"})},
             "STT": {"moonshine_folder": str(SOFTWARE / "moonshine")},
             # don't sit out each spoken line: the pretend game has no ears
             "LLM": {"wait_time_buffer": "-900"},
@@ -128,6 +148,14 @@ class Copy:
         if overrides and overrides.is_dir():
             shutil.copytree(overrides, target)
 
+    def _facefx(self) -> Path:
+        both = self.root / "facefx"
+        both.mkdir(exist_ok=True)
+        for file in FACEFX:
+            if not (both / file.name).exists():
+                shutil.copy2(file, both / file.name)
+        return both
+
     def _make(self) -> None:
         for d in (self.user, self.mod, self.root / "temp"):
             if d.exists():
@@ -138,6 +166,8 @@ class Copy:
         exe = self.soft / "Mantella.exe"
         if not exe.exists() or exe.stat().st_size != (SOFTWARE / "Mantella.exe").stat().st_size:
             shutil.copy2(SOFTWARE / "Mantella.exe", exe)
+        if not (self.soft / "src").exists():   # the look of its settings page, read from the folder it runs in
+            shutil.copytree(SOFTWARE / "src", self.soft / "src")
         if not (self.soft / "data").exists():
             shutil.copytree(SOFTWARE / "data", self.soft / "data", ignore=shutil.ignore_patterns("conversations"))
         # _internal is 580 MB that is only read: folder links, except for the two folders the project's fixes go into
@@ -156,7 +186,10 @@ class Copy:
                     else:
                         shutil.copy2(x, here / x.name)
         code = (whole / "gradio" / "__init__.py").read_text(encoding="utf-8").replace(FIX_LINE, "")
-        (inside / "gradio" / "__init__.py").write_text((FIX_LINE if self.fixes else "") + code, encoding="utf-8")
+        (inside / "gradio" / "__init__.py").write_text(QUIET_LINE + (FIX_LINE if self.fixes else "") + code, encoding="utf-8")
+        self.quiet = inside / "npc_playtest_quiet.on"
+        self.quiet.unlink(missing_ok=True)
+        self.quiet.with_suffix(".py").write_text(QUIET, encoding="utf-8")
         shutil.rmtree(inside / "coop_mantella", ignore_errors=True)
         if self.fixes:
             shutil.copytree(self.fixes, inside / "coop_mantella", ignore=shutil.ignore_patterns("__pycache__"))
@@ -177,6 +210,8 @@ class Copy:
                 raise SystemExit(f"the private Mantella on port {self.port} stopped: see {self.root / 'console.txt'}")
             try:
                 if self.post({"mantella_request_type": "mantella_initialize"}, 5).get("mantella_reply_type") == "mantella_init_completed":
+                    if not self.quiet.exists():
+                        raise SystemExit("this Mantella did not load the part that keeps it silent: stopped")
                     return
             except OSError:
                 time.sleep(0.5)
@@ -360,6 +395,11 @@ def play(copy: Copy | nq.Engine, sc: ns.Scenario, rep: int) -> dict:
     return out
 
 
+def game_running() -> bool:
+    out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace").stdout.lower()
+    return any(f'"{n}"' in out for n in ("skyrimtogether.exe", "skyrimse.exe"))
+
+
 def cmd_run(a) -> int:
     settings = load_settings(a.settings)
     if a.api:
@@ -399,6 +439,21 @@ def cmd_run(a) -> int:
                     print(f"  {time.time() - t0:5.0f} s  {sc.id} #{rep}{'  ' + r['error'] if r.get('error') else ''}", flush=True)
 
     private = [] if a.quick else copies
+    over = threading.Event()
+
+    def watch() -> None:   # Skyrim needs the graphics card and Ollama for itself
+        while not over.wait(4):
+            if game_running():
+                print("Skyrim is running: stopped", flush=True)
+                jobs.clear()
+                for c in private:
+                    c.stop()
+                return
+
+    if private:
+        if game_running():
+            raise SystemExit("Skyrim is running: try again later")
+        threading.Thread(target=watch, daemon=True).start()
     try:
         for c in private:
             c.start()
@@ -410,6 +465,7 @@ def cmd_run(a) -> int:
         for t in threads:
             t.join()
     finally:
+        over.set()
         for c in private:
             c.stop()
     order = [s.id for s in ns.ALL]

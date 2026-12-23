@@ -122,7 +122,8 @@ class People:
 class Cutter:
     """Mantella's parser chain on a finished reply: character changes, narration, sentences, actions, length."""
 
-    def __init__(self, npcs: list[str], player: str, actions: dict[str, str], speech_marks: str, max_sentences: int, min_words: int):
+    def __init__(self, npcs: list[str], player: str, actions: dict[str, str], speech_marks: str, max_sentences: int, min_words: int,
+                 count_silent: bool = False):
         self.names: dict[str, str] = {}
         for n in [*npcs, player]:
             if n == player:
@@ -133,7 +134,7 @@ class Cutter:
                 self.names.setdefault(part, n)
         self.npcs, self.player, self.actions = npcs, player, actions
         self.open, self.close, self.quote = "*([", "*)]", speech_marks
-        self.max, self.min_words = max_sentences, min_words
+        self.max, self.min_words, self.count_silent = max_sentences, min_words, count_silent   # silent text counts without chatter.py
         marks = "".join(re.escape(c) for c in dict.fromkeys(":" + self.open + self.close + self.quote + "?!;"))
         self.piece = re.compile(rf"^.*?\w.*?(?:(?<!\.)\.(?!\.)|[{marks}])+")
         self.sentence = re.compile(r"^.*?(?:(?<!\.)\.(?!\.)|[?!;])+")
@@ -224,7 +225,7 @@ class Cutter:
                 done, held = held, None
             else:
                 done, held = held, line
-            count += 1
+            count += self.count_silent or done["kind"] == "speech"
             stop = count >= self.max
             out.append(done)
         if held:
@@ -277,6 +278,17 @@ class Engine:
 
 # What is left of an answer to words that were not for the NPC; the same as in modlist/patches/mantella/coop_mantella/chatter.py
 NOTE = re.compile(r"\s*(?:[^\n(:]{1,40}:\s*)?\([^)]*,\s*n\s*")
+ONLY_NOTE = re.compile(r"\s*(?:[^\n(:]{1,40}:\s*)?\([^)]*\)?\s*")
+
+
+def unsure(said: str, heard: str) -> bool:
+    """The answer is only its note, and the note doesn't settle it: it says "for me", or it repeats other words than the last ones."""
+    if not ONLY_NOTE.fullmatch(said):
+        return False
+    if not NOTE.fullmatch(said):
+        return True
+    noted = set(re.findall(r"\w+", said.split(" says ", 1)[-1].rsplit(",", 1)[0].lower()))
+    return 2 * len(noted & set(re.findall(r"\w+", heard.lower()))) < len(noted)
 
 
 class QuickTalk:
@@ -349,9 +361,14 @@ class QuickTalk:
             return turn
         cutter = Cutter(self.names, self.player, {a["key"]: a["name"] for a in self.e.acts}, "" if self.e.s.get("speech_start_indicators") == "" else '"',
                         self.e.number("max_response_sentences_multi", 12) if self.many else self.e.number("max_response_sentences_single", 4),
-                        self.e.number("number_words_tts", 3))
-        raw, first, _ = self.e.ask([{"role": "system", "content": self.system}] + [{"role": m["role"], "content": m["content"]} for m in self.history])
-        if self.e.forget and NOTE.fullmatch(raw):
+                        self.e.number("number_words_tts", 3), count_silent=not self.e.forget)
+        messages = [{"role": "system", "content": self.system}] + [{"role": m["role"], "content": m["content"]} for m in self.history]
+        raw, first, took = self.e.ask(messages)
+        said = raw
+        if self.e.forget and unsure(said, s.text):
+            said, first, _ = self.e.ask(messages)
+            first, raw = took + first if first else None, raw + said
+        if self.e.forget and NOTE.fullmatch(said):
             self.history.pop()
         lines, actions, raw = cutter.cut(raw)
         if s.cut_after:

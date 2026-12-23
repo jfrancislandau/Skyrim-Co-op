@@ -336,7 +336,22 @@ FRESH: tuple[Scenario, ...] = (
         Say("Fine. Where can I get something to drink?", want=(r"bee and barb|inn|tavern|ale|mead|drink|black-briar|market",)),
     ), place="Riften", hour=17, avoid=PRISONER),
 )
-ALL = SCENARIOS + FRESH
+# Players who say several sentences in one go. Found on 2026-12-23: the NPC often had nothing left to answer with.
+TALKERS: tuple[Scenario, ...] = (
+    Scenario("t_guard", "A guard and a player who talks a lot", (GUARD,), (
+        Say("Hello there. I'm new in town. I came all the way from Riften. Where can I find a place to sleep?", want=(r"bannered mare|inn|bed|room",)),
+        Say("Thanks. That sounds good. One more thing. Who is in charge here?", want=(r"jarl|balgruuf",)),
+        Say("I see. Is he any good? I heard bad things about him. What do you think?", want=(r"jarl|balgruuf|he|fair|good|nord",)),
+        Say("Okay, okay. Calm down. I'm only asking! Where would I go to buy a sword?", want=(r"warmaiden|adrianne|forge|smith|blade|sword|war",)),
+    ), avoid=PRISONER),
+    Scenario("t_inn", "An innkeeper and the same", (HULDA,), (
+        Say("Good evening! What a day. My feet are killing me. Do you have a room?", want=(r"room|bed|gold|septim|night|coin",)),
+        Say("Great. I'll take it. Is there food too? What's on the fire tonight?", want=(r"stew|venison|bread|food|meat|soup|cheese|eat|fire|hungry|beef|goat|rabbit|mead",)),
+        Say("Mmm. That smells good. By the way. Have you heard any rumours lately?", want=(r"rumou?r|hear|heard|say|word|talk|travel|trouble|dragon|war",)),
+        Say("Wow. Really? I had no idea. Are you not afraid?", want=(r"afraid|fear|scare|worr|inn|brave|no\b|not|life|guard|walls",)),
+    ), hour=20, avoid=PRISONER),
+)
+ALL = SCENARIOS + FRESH + TALKERS
 
 # For "npc_playtest.py ears": can an NPC tell which words are for them? Every line is heard in the middle of a talk.
 EARS_REAL = (
@@ -376,11 +391,11 @@ EARS_FRESH = {
 
 
 def by_id(ids: str) -> list[Scenario]:
-    """Scenarios named in a comma-separated list, all the usual ones, or the fresh ones. A conversation about memory brings the one before it."""
+    """Scenarios named in a comma-separated list, all the usual ones, "fresh" or "talkers". A conversation about memory brings the one before it."""
     if ids in ("", "all"):
         return list(SCENARIOS)
-    if ids == "fresh":
-        return list(FRESH)
+    if ids in ("fresh", "talkers"):
+        return list(FRESH if ids == "fresh" else TALKERS)
     want = [i.strip() for i in ids.split(",") if i.strip()]
     known = {s.id for s in ALL}
     for i in want:
