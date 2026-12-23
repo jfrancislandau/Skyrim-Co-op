@@ -150,13 +150,14 @@ inside Mantella's voice folder.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.
-- **The NPC freezes for 5 seconds in the middle of a talk**, and Mantella's log says `Synthesis timed
-  out ... Restarting Piper`: fixed since 2026-12-23. Piper, the voice program, writes about 250 bytes of log per
-  spoken line into a pipe that Mantella never reads. After about 16 lines the pipe was full and Piper hung until Mantella
-  restarted it. Mantella's recipe in `modlist/install.json` now changes one byte in `piper.exe`, so that it logs
-  errors only. If the message comes back every 16 lines or so, run `python -I tools\skymod.py check`: it says so when the
-  patch is missing, and `build` puts it back. To undo it, remove the `patches` entry from the recipe and
-  run `build`.
+- **The NPC stops for 5 seconds in the middle of a talk**, and Mantella's log says `Synthesis timed
+  out ... Restarting Piper` or `Voice model loading timed out`: fixed since 2026-12-23. Mantella didn't read what Piper,
+  the voice program, writes: after about 16 lines Piper stood still until Mantella restarted it, and without
+  those restarts a voice change after about 130 lines would have hung too. A small fix inside Mantella.exe
+  (`modlist\patches\mantella\coop_mantella\voice.py`) reads it. Mantella's window says `Co-op fix on: voice` once it has
+  started; `NOT on` means that a Mantella update changed that part. A line that takes over 5 seconds
+  because the PC is very busy still gives the first message, but not every 16 lines. To undo the fix, remove its line from
+  the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
 - **"Failed to connect to localhost port 4999" in the game:** Mantella.exe isn't running
@@ -191,10 +192,11 @@ inside Mantella's voice folder.
   showed the friend gets the same louder file. A line the game already holds
   open stays as written on the host, and the friend still gets the louder
   copy. Not heard in game yet.
-- **Piper's freeze, tested without the game (2026-12-23):** the 198 lines of a real session, played through
-  `piper.exe` the way Mantella does. Before: a freeze every 16 lines (12 of 198, twice; the real session had
-  13). After: none in 792 lines, and nothing written to the pipe. Voices and lip files come out as before.
-  `python -I tools/tests/test_piper_stall.py` repeats a short version (about 40 s).
+- **The voice fix, tested without the game (2026-12-23)**, in private copies of the real Mantella.exe:
+  the 198 lines of a real session, then a voice change. As it was: a restart every 13 to 16 lines. With the fix: none, and
+  the voice change took 0.7 s. With the walk-away fix also on, a typed conversation with two NPCs had no time-outs,
+  the right voice for each, and lip files. Repeat it with `python -I tools/tests/test_mantella_voice.py` (3 s, stand-ins) and
+  `tools/tests/mantella_voice_exe_test.py` (the real Mantella.exe, 1-2 minutes; see the top of the file).
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);
