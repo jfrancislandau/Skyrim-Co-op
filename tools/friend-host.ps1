@@ -131,7 +131,7 @@ function Start-Hosting {
     }
 
     $u = Invoke-Quiet $PsExe ('-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $UpnpPs1)
-    $ext = ''; if ($u.code -eq 0) { $ext = Get-RouterAddress }
+    $ext = ''; if ($u.code -eq 0) { if ($u.text -match 'external address: (\d+\.\d+\.\d+\.\d+)') { $ext = $Matches[1] } else { $ext = Get-RouterAddress } }
     $zt = Get-ZeroTierAddress
     if ($ext -and -not (Test-PrivateAddress $ext)) { $r.router = 'ok'; $r.address = $ext }
     elseif ($zt) { $r.router = 'zerotier'; $r.address = $zt }
@@ -164,9 +164,14 @@ function Start-Hosting {
     return $r
 }
 
+# Server and relay first, so everyone is off at once; then the router, which can take several seconds. Returns what went wrong.
 function Stop-Hosting {
+    $had = (Get-Server).Count -gt 0
     foreach ($p in (Get-Server)) { try { Stop-Process -Id $p.Id -Force } catch {} }
     foreach ($p in (Get-HostRelay)) { try { Stop-Process -Id $p.ProcessId -Force } catch {} }
+    if (-not $had) { return '' }
+    try { if ((Invoke-Quiet $PsExe ('-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -Close' -f $UpnpPs1)).code -eq 0) { return '' } } catch {}
+    return "The router's ports could not be closed. Nothing listens on them now, and the next Start hosting uses them again."
 }
 
 if ($Start) {
@@ -181,7 +186,7 @@ if ($Start) {
     if ($r.ok -and $r.address) { exit 0 }
     exit 1
 }
-if ($Stop) { Stop-Hosting; 'Stopped the server and the voice relay.'; exit 0 }
+if ($Stop) { $w = Stop-Hosting; 'Stopped the server and the voice relay.'; if ($w) { $w }; exit 0 }
 if ($Status) {
     $s = Get-Server
     if ($s.Count -gt 0) { "server:  running since $($s[0].StartTime.ToString('g'))" } else { 'server:  not running' }
@@ -295,7 +300,7 @@ $green = [System.Drawing.Color]::FromArgb(24, 128, 56)
 $orange = [System.Drawing.Color]::FromArgb(196, 98, 0)
 $red = [System.Drawing.Color]::FromArgb(180, 30, 30)
 $gray = [System.Drawing.Color]::DimGray
-$ui = @{ job = $null; last = $null; note = $null; tick = 0 }
+$ui = @{ job = $null; stopping = $false; last = $null; note = $null; tick = 0 }
 
 function Set-Line($Label, [string]$Text, $Color) { if ($Label.Text -ne $Text) { $Label.Text = $Text }; $Label.ForeColor = $Color }
 
@@ -304,7 +309,8 @@ function Show-State {
     $on = $srv.Count -gt 0
     $busy = [bool]$ui.job
     $last = $ui.last
-    if ($busy) { Set-Line $lblServer 'Server: starting (up to a minute) ...' $gray }
+    if ($busy -and $ui.stopping) { Set-Line $lblServer 'Server: stopping, and closing the ports in the router ...' $gray }
+    elseif ($busy) { Set-Line $lblServer 'Server: starting (up to a minute) ...' $gray }
     elseif ($on) { Set-Line $lblServer "Server: running since $($srv[0].StartTime.ToString('h:mm tt')). It keeps running if you close this window." $green }
     elseif ($ui.note) { Set-Line $lblServer 'Server: could not start' $red }
     else { Set-Line $lblServer 'Server: not running' $gray }
@@ -335,7 +341,7 @@ function Show-State {
     if ($txtInvite.Text -ne $invite) { $txtInvite.Text = $invite }
     $btnCopy.Enabled = [bool]$invite
 
-    if ($busy) { $btnStart.Text = 'Starting ...'; $btnStart.Enabled = $false }
+    if ($busy) { $btnStart.Text = 'Starting ...'; if ($ui.stopping) { $btnStart.Text = 'Stopping ...' }; $btnStart.Enabled = $false }
     elseif ($on) { $btnStart.Text = 'Stop hosting'; $btnStart.Enabled = $true }
     else { $btnStart.Text = 'Start hosting'; $btnStart.Enabled = $true }
 }
@@ -345,7 +351,12 @@ $btnStart.Add_Click({
     if ((Get-Server).Count -gt 0) {
         $a = [System.Windows.Forms.MessageBox]::Show($form, 'Stop the server? Everyone playing is disconnected.', $Title,
             [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
-        if ($a -eq [System.Windows.Forms.DialogResult]::Yes) { Stop-Hosting; Start-Sleep -Milliseconds 400; $ui.note = $null; Show-State }
+        if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        $si = New-Object System.Diagnostics.ProcessStartInfo($PsExe, "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Stop")
+        $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.WorkingDirectory = $Root
+        $ui.stopping = $true; $ui.note = $null   # in the background: the router can take several seconds
+        $ui.job = [System.Diagnostics.Process]::Start($si)
+        Show-State
         return
     }
     $ui.note = $null; $ui.last = $null
@@ -366,7 +377,10 @@ $timer.Interval = 1000
 $timer.Add_Tick({
     try {
         $ui.tick++
-        if ($ui.job -and $ui.job.HasExited) {
+        if ($ui.job -and $ui.job.HasExited -and $ui.stopping) {
+            $ui.job = $null; $ui.stopping = $false
+            Show-State
+        } elseif ($ui.job -and $ui.job.HasExited) {
             $ui.job = $null
             $ui.last = Read-Json $Result
             if (-not $ui.last) { $ui.note = 'Starting it stopped without saying why. Try again.' }

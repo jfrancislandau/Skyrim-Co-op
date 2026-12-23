@@ -1,13 +1,13 @@
 {
   "format": 1,
-  "release": "20261222-1925-bf306bdd198a",
-  "built": "2026-12-22T19:25:43",
+  "release": "20261222-1939-bf306bdd198a",
+  "built": "2026-12-22T19:39:16",
   "host_fingerprint": "bf306bdd198a",
-  "notes": "Your PC can now host everything, the AI voices included. After this update, open Claude Code in this folder and ask it to follow Hosting from this PC in CLAUDE.md: it installs what is missing and tells you when it needs you.",
+  "notes": "Host this session now opens the router's ports on PCs where Windows can't find the router (your pull request #6), and Stop hosting closes them again.",
   "files": {
     ".gitattributes": "8b9c3028d6467ff3be7c793141927841d70f47f52d0590677438f488ca154992",
-    "CLAUDE.md": "4efbc3b509e75af54e981ec28e763776022de1587d8e3ab492d38607cf316dc7",
-    "COOP_GUIDE.md": "7b869651b7a06e160f0f0dcd64e6e4b1b97bdbbe0d1e9537106b95b504288581",
+    "CLAUDE.md": "35644cf0c33c114c5d06a977151fbb212fdb35607ea7ab711722f849df04f499",
+    "COOP_GUIDE.md": "d94586294fa9a9c125ea88241f08e119080483274fc9fd26b5670311cbd9d47c",
     "DOWNLOADS.md": "3ed46a6302e466d050fb15f5cb1079dcd32056faf9b8820f8b2fe0ebd42984ac",
     "host-fingerprint.json": "b7254579e4b5756223e3d6bc7eeee959dacad170e7f97f4eaec4a301aeb567f6",
     "kit/generated/Co-op Conflict Resolution/Co-op Conflict Resolution.esp": "116d7137081293499231b86f2e53754e254c48f001bf2e92cdc8f319a0dd3a41",
@@ -50,7 +50,7 @@
     "kit/generated/STR Behavior Configs/SkyrimTogetherRebornBehaviors/humanoid_Master/BFCO__int.txt": "0422471706fc0d8b220f4e1a424cd80f65aec759d7ec0927adfc81b65ff3697d",
     "kit/generated/STR Behavior Configs/SkyrimTogetherRebornBehaviors/humanoid_Master/DirectionalMovementKeys__bool.txt": "2dc89d5696d39d68628bd1919089d7fe52fa75b98ee7c54f9bc358144749f020",
     "kit/generated/STR Behavior Configs/SkyrimTogetherRebornBehaviors/humanoid_Master/DirectionalMovementKeys__int.txt": "0c93f7fdfb13539e97e89bca38400e5f02c1776b2b91349f1afbfb22cbf1378f",
-    "kit/kit-info.json": "cb299acf5cc5889c2d2223ad41938df60e52b0317ab37029b2996b716a3228e6",
+    "kit/kit-info.json": "d8dc930b78a3a7c4840b122a243f473084711090c2d67c45c5b92fce6203272c",
     "kit/migrations/0001-launcher-icon.after.ps1": "765f5a0cf50b3f3e1749353d30ac2621155679553cb4494cc2be31a77670216f",
     "kit/ModOrganizer.template.ini": "b5204f5c48dde3d4422724098319b3eb36d7a47e76651b8ec488ac676bac5c1d",
     "kit/overrides/Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini": "657f764d7851cabc73a1c2d49a8b62ce08e57640666c7594e718ba6e60e65f9e",
@@ -77,7 +77,7 @@
     "research/RESEARCH_REPORT.md": "6ea56fe021d64ee067b435a6ca4acf15af58d09bc26bf34726fa1817505f0fff",
     "SkyrimCoop-Setup.cmd": "da1d65937e0c00c77722ca659253c4865da95b8539e6b86671a8a49c739ff62b",
     "tools/downloads_lock.py": "3ef0e09ea1e6de13a4b4407c2eb874b4a44c239c975cc92460eace803bebc10a",
-    "tools/friend-host.ps1": "a9f11da555c5efe31a60bded1a3ab89cb8aa2151798c254d17223d0b958b9833",
+    "tools/friend-host.ps1": "9185a68e5e31e582d37474814fc57ccce566424cd7e28c882a24e226375287ac",
     "tools/friend-send-logs.ps1": "50e4f6c2a7246d3053c2ebb0077798c07a92f2b15ec3ac53c660af109ed58626",
     "tools/friend-setup-window.ps1": "5eb871a67a6b77de12a08efacc1f447cd44dc2562f6b7ad4002f267454175a01",
     "tools/friend.py": "e8014cdb1c9646beb235245f19b542cf60b29292709a46ee3fc050a697bfad67",
@@ -95,7 +95,7 @@
     "tools/skylib/skse.py": "8a7cca773cde4ca5225ffce7325722d2b7b56de81f91d7c7496a7dc24c2d4e9b",
     "tools/skymod.py": "c2f755df78a1afca4ef4f1c435f181f5a38e5401decff1be0bb7be9645fafa5f",
     "tools/update.ps1": "570b70f68283db51bc80565ac9bcaaa815c432c976258a790233d55b64daa30e",
-    "tools/upnp.ps1": "fc8ed5bb4c95a1bc601fd8436c92a4df67f3bbe9b54f2447d24087bd38a3e565",
+    "tools/upnp.ps1": "317250d3b985d396cb473a1abf4c55878824791a855ba0afc3d0ba4021301532",
     "Update.cmd": "fc8bf7cadd8e90fc6099a6da07cbdc293cd0c34614015c54588dc597b64fe84f"
   }
 }

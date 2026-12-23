@@ -61,7 +61,7 @@ Use this when the usual host's connection can't take visitors, for example a pho
 2. Click **Start hosting**. If the Windows firewall asks (up to twice: the server and Python), click **Allow**.
 3. Click **Copy invite** and paste it to the other player in Discord. It holds your address and the server password, so send it to nobody else.
 4. Click **Play** in the Skyrim Co-op window and load your save. The first time, join your own server by hand: **F2 > Connect**, address `127.0.0.1:10578`, and the password from the invite. After that the game joins it by itself.
-5. When you are both done: **Host this session > Stop hosting**. Closing the window alone leaves the server running.
+5. When you are both done: **Host this session > Stop hosting**. It also closes the ports in the router. Closing the window alone leaves the server running.
 
 **The usual host** (joins):
 1. Copy the invite, open **Skyrim Co-op Host** and click **Join friend**. The invite is filled in for you; click **OK**. It starts the voice relay and the game, and no server (and Ollama, if the voices run on this PC).

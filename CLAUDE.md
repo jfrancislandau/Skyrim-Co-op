@@ -285,8 +285,10 @@ Then, in this order:
 What `-Start` does: it builds `Server\` from this PC's mods
 (`tools\server_sync.py`; the first time it makes a server password), starts the
 server, opens UDP+TCP 10578 and TCP 10579 in the router through UPnP
-(`tools\upnp.ps1`), starts Ollama if it isn't running, and starts the voice
-relay (`mantella_mirror.py host`).
+(`tools\upnp.ps1`; when Windows' own UPnP finds no router, it asks the router
+directly), starts Ollama if it isn't running, and starts the voice relay
+(`mantella_mirror.py host`). `-Stop` stops the server and the relay, then closes
+those ports again.
 
 ### In the game
 - **The player on this PC talks to the NPCs**, because Mantella hears this PC's
