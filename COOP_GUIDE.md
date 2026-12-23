@@ -53,7 +53,7 @@ A small script in the Skyrim Together menu (both PCs) does the connecting and th
 - **After a save loads**, it joins the server picked in the Skyrim Co-op window. If you joined another one by hand since then, it joins that one.
 - **When the connection drops** (the server restarts, a network blip), it reconnects by itself: after 3 seconds, then every 30 seconds until it works. The chat says so once; failed tries stay quiet.
 - **Party**: the party leader's game starts the party as soon as someone else is online, also when the other player runs the server. The server's auto-party setting (`bAutoPartyJoin`) then pulls everyone in, including anyone who reconnects later. Only the leader's game starts parties, because quests sync from the leader. (If it hasn't after 45 seconds, the PC running the server does.) If the leader drops out, the server makes the other player leader for the moment. When the leader comes back, the other player's game hands leadership back. Party invites are accepted by themselves.
-- **Who the leader is** gets settled once, the first time you two play together: it is the player who hosts then. If you both hosted alone before, that changes nothing: the invite says who leads, and **Join friend** makes the other game follow. So use **Join friend** for that first time; connecting by hand (F2) doesn't settle it.
+- **Who the leader is** gets settled once, the first time you two play together: it is the player who hosts then. If you both hosted alone before, look at the invite: if it ends with "Leader: the sender", **Join friend** makes the other game follow. If it doesn't, its sender first played with an older release, and both games may count as leader: see *The party leader changed* [below](#when-something-goes-wrong). So use **Join friend** for that first time; connecting by hand (F2) doesn't settle it.
 
 What pauses it:
 - **Disconnect** (F2): auto-join stays off, even after you restart the game, until you next **Connect** by hand or use **Join friend** again. The house rules below already say to disconnect before loading a save, changing your appearance or starting a new game, and this keeps auto-join out of the way for those.
@@ -76,7 +76,8 @@ Whoever's internet connection lets the other player in. A phone hotspot doesn't:
 
 **If it doesn't work:**
 - *The router did not open the ports by itself*: turn on UPnP in the router of the player who hosts, then click **Stop hosting** and **Start hosting**. Or forward **UDP 10578** and **TCP 10579** to their PC by hand: the text stays orange, because nothing here can check that, but the invite works.
-- *Your address is new*: the internet address of the player who hosts has changed. That player clicks **Copy invite** and sends it, and the other one clicks **Join friend**.
+- *Your address is new*: the internet address of the player who hosts has changed. That player clicks **Copy invite** and sends it, and the other one closes Skyrim and clicks **Join friend**.
+- *The invite uses your ZeroTier address*, but the other player isn't on your ZeroTier network: turn on UPnP in the router or turn ZeroTier off, then click **Stop hosting** and **Start hosting**. The invite has another address then, so send it again.
 - *Your router has no public address of its own*: their internet provider shares one address between customers, so nobody can connect in there either. Use ZeroTier (above).
 - The invite is made but joining times out: the firewall was not allowed. On the PC that hosts, open **Allow an app through Windows Firewall** and tick the server ("Multiplayer Server for Bethesda games") for the network type in use.
 
@@ -231,8 +232,8 @@ may also differ. Everything else must match.
 - **All health bars are gone, yours and the enemies' (the compass still shows):** save, quit Skyrim completely and start it again. The game's "cart mode", which hides the HUD during scenes, was left on. It used to happen to everyone after the Helgen attack, when Alduin knocks you out; the setup now fixes that.
 - **"Failed to load Skyrim Address Library" from Skyrim Together:** `SkyrimTogether.exe` was started outside Mod Organizer, so it can't see the Address Library mod. Close it and start the game with **Play** in the Skyrim Co-op launcher.
 - **The server says it started but your friend can't connect:** the **Router** line in **Host this session** on the PC that hosts says why (see [Who should host](#who-should-host)). On a phone hotspot nobody can connect to you at all.
-- **The chat keeps saying `[Auto-join] Can't reach ...`:** either the server isn't running, or it's trying an old address. Ask for a new invite and use **Join friend**. In the game, press F2: **Disconnect** stops the tries, and **Connect** to the right address makes that the one it remembers.
-- **The party leader changed:** the leader dropped out for a moment. Their game rejoins on its own, and leadership goes back to them when it does. If the wrong player leads anyway: F2 > Player Manager, and the player who leads now picks **Make leader** on the other one.
+- **The chat keeps saying `[Auto-join] Can't reach ...`:** either the server isn't running, or it's trying an old address. The player who hosts clicks **Host this session**, which looks the address up again, then **Copy invite**, and sends it. The other one closes Skyrim, then clicks **Join friend**. Without closing it: press F2, **Disconnect**, then **Connect** with the address and password from the new invite. The AI voices connect again only after **Join friend**.
+- **The party leader changed:** the leader dropped out for a moment. Their game rejoins on its own, and leadership goes back to them when it does. If the wrong player leads anyway: F2 > Player Manager, and the player who leads now picks **Make leader** on the other one. If both games count as leader (see [Auto-join and auto-party](#auto-join-and-auto-party)), you may need that again the next time you play.
 
 ## Only on the makers' PC
 

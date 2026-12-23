@@ -314,20 +314,42 @@ def from_nothing() -> None:
     assert [pc.ollama.asked(p) for p in ("/api/pull", "/api/create", "/v1/chat/completions")] == [1, 1, 1] and pc.works() and pc.done() is True
     steps = [(e["id"], e["state"]) for e in r[2] if e["t"] == "step"]
     assert [s for i, s in enumerate(steps) if s not in steps[:i]] == [(i, s) for i in ("pc", "ollama", "sound", "model", "test") for s in ("current", "done")], steps
-    assert r[2][1]["missing"] == ["ollama", "model"] and last["items"] == []
+    assert r[2][1]["missing"] == ["ollama", "model"] and r[2][1]["mantella"] is False and last["items"] == []
     bars = [(round(e["done"]), round(e["total"])) for e in r[2] if e["t"] == "progress"]
     assert (1.06e9, 2.11e9) in bars and (GB, GB) in bars and (0, GB) in bars, bars
     assert "#" not in pc.log() and "@pull" not in pc.log() and "100%" in pc.log() and "all good" in pc.log()
     assert "mantella-qwen3.5-9b" in (pc.settings / "config.ini").read_text()
     # again, with everything there: nothing is installed, downloaded or started a second time
     before = (pc.called("winget"), pc.called("ollama app"), pc.called("-m pip"), pc.ollama.asked("/api/pull"))
-    ends(pc.run(), 0, "ready")
+    r = pc.run()
+    ends(r, 0, "ready")
+    assert r[2][1]["mantella"] is False, "its own settings are not somebody else's"
     assert before == (pc.called("winget"), pc.called("ollama app"), pc.called("-m pip"), pc.ollama.asked("/api/pull")) == (1, 1, 1, 1)
     # Ollama is installed but doesn't run: it is started, not installed
     (pc.t / "ollama-runs").unlink()
     ends(pc.run(), 0, "ready")
     assert (pc.called("winget"), pc.called("ollama app")) == (1, 2)
     print("ok - from nothing to a tried-out answer, and a second run installs nothing")
+
+
+OWN_MANTELLA = "[Game]\nskyrim_mod_folder = C:\\Games\\My Skyrim\\Data\n[LLM]\nmodel = my-own-model\n[STT]\nstt_language = fr\n"
+
+
+def own_mantella() -> None:
+    """A person who uses Mantella outside the co-op too: it is said first, only written when the model is here, and kept."""
+    pc = PC("own-mantella")
+    ini, kept = pc.settings / "config.ini", pc.settings / "config.ini.before-coop"
+    pc.settings.mkdir(parents=True)
+    ini.write_text(OWN_MANTELLA)
+    code, out, ev = pc.run("-CheckOnly")
+    assert code == 0 and ev[0]["mantella"] is True and "The old ones are kept as config.ini.before-coop in Documents" in out, (ev, out)
+    pc.ollama.pull = "max retries exceeded: no such host"
+    ends(pc.run(), 1, "download")
+    assert ini.read_text() == OWN_MANTELLA and [f.name for f in pc.settings.iterdir()] == ["config.ini"], "without the model nothing is written"
+    pc.ollama.pull = None
+    ends(pc.run(), 0, "ready")
+    assert "mantella-qwen3.5-9b" in ini.read_text() and kept.read_text() == OWN_MANTELLA
+    print("ok - a Mantella outside the co-op: said before the click, its settings are kept, and replaced only when the model is here")
 
 
 def ollama_trouble() -> None:
@@ -339,7 +361,7 @@ def ollama_trouble() -> None:
 
     pc = PC("winget-fails")
     pc.plan("winget", "out Failed in attempting to update the source: winget", "exit 1")
-    assert ends(pc.run(), 2, "ollama-failed", "Failed in attempting")["link"] and pc.called("python") == 0
+    assert ends(pc.run(), 2, "ollama-failed", "Failed in attempting")["link"] and pc.called("-m pip") == 0
 
     pc = PC("silent", ready=True)
     (pc.t / "ollama-runs").unlink()
@@ -655,12 +677,16 @@ def the_windows(shots: Path) -> None:
     b = d.start(full, "voices-setup.ps1", SKYCOOP_SHOT_DIR=str(shots / "full"), OLLAMA_HOST="0.0.0.0")
     broken = PC("window-broken")
     broken.ollama.pull = "max retries exceeded: no such host"
+    broken.settings.mkdir(parents=True)
+    (broken.settings / "config.ini").write_text(OWN_MANTELLA)
     c = d.start(broken, "voices-setup.ps1", SKYCOOP_SHOT_DIR=str(shots / "broken"))
     d.sees(a, "This card has too little memory")
     d.sees(a, "you still hear the NPCs")
     assert not {title, "Check again", "Try again"} & set(d.parts(a, True)), "nothing to start or to repeat"
     d.click(a, "Close")
     wait("closed", lambda: not alive(a))
+    d.sees(c, "replaces the settings of the Mantella you already use. The old ones are kept as config.ini.before-coop")
+    assert not any("the Mantella you already use" in t for t in d.parts(b))
     d.click(b, title)
     d.click(c, title)
     d.sees(b, "Something else fills the graphics card")
@@ -790,7 +816,7 @@ def main() -> int:
         for name, kind in (("console", "exe"), ("windowed", "winexe")):
             subprocess.run([str(CSC), "/nologo", f"/target:{kind}", f"/out:{root / name}.exe", str(root / "standin.cs")], check=True, capture_output=True, creationflags=HIDE)
         with ThreadPoolExecutor(8) as pool:
-            tests = [pool.submit(t) for t in (cannot, from_nothing, ollama_trouble, interrupted, the_card, private_log, launcher_lines, ships)]
+            tests = [pool.submit(t) for t in (cannot, from_nothing, own_mantella, ollama_trouble, interrupted, the_card, private_log, launcher_lines, ships)]
             tests.append(pool.submit(the_windows, shots))
             failed = [e for f in tests if (e := f.exception())]
         for e in failed[1:]:

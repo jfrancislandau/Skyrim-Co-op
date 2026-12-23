@@ -1,6 +1,6 @@
 # Downloads for the co-op setup
 
-122 archives, 20.4 GB. The other 48 are marked *optional/off*: nobody needs them. Download each into your browser's Downloads folder (any order), then run `python -I tools/downloads_lock.py adopt`. Files over 500 MB: choose **Standard download** in the pop-up. Links to GitHub download without Nexus.
+122 archives, 20.4 GB. The other 48 are marked *optional/off*: nobody needs them. Download each into your browser's Downloads folder (any order), then run `python -I tools/friend.py adopt`. Files over 500 MB: choose **Standard download** in the pop-up. Links to GitHub download without Nexus.
 
 | # | Mod | File | Size | Link |
 |---|---|---|---|---|

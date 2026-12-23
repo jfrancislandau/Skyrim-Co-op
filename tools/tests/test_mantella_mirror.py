@@ -440,6 +440,11 @@ def voices_setup(root: Path) -> None:
             code = m.main(list(args))
         return code, out.getvalue()
 
+    # this person uses Mantella in another Skyrim too: its settings stay until the model is there, and then they are kept
+    ini = d / "Documents" / "My Games" / "Mantella" / "config.ini"
+    ini.parent.mkdir(parents=True)
+    own = "[Game]\nskyrim_mod_folder = C:\\Games\\My Skyrim\\Data\n[LLM]\nmodel = my-own-model\n"
+    ini.write_text(own)
     code, out = run("setup-host")
     assert code == 1 and "setup-host --pull" in out and not ready.exists(), out
     code, out = run("setup-host", "--pull")
@@ -447,7 +452,9 @@ def voices_setup(root: Path) -> None:
     state["gone"] = True
     code, out = run("setup-host", "--pull")
     assert code == 1 and "The download stopped: Ollama closed the connection. Run setup-host --pull again" in out and not ready.exists(), out
+    assert ini.read_text() == own and [f.name for f in ini.parent.iterdir()] == ["config.ini"] and run("whose") == (0, "own\n")
     code, out = run("setup-host", "--pull", "--untested")
+    assert run("whose") == (0, "coop\n")
     assert code == 0 and not ready.exists() and "check --reply --ready" in out, out   # for Set up AI voices: only a good answer counts
     state["vram"] = 3_000_000_000
     assert run("check", "--reply", "--ready")[0] == 1 and run("check", "--ready")[0] == 1 and not ready.exists()
@@ -466,10 +473,11 @@ def voices_setup(root: Path) -> None:
     code, out = run("setup-host", "--pull")
     assert code == 0 and ready.exists() and "100%" in out and "@pull" not in out, out
     assert ("/api/create", {"model": "mantella-qwen3.5-9b", "from": "qwen3.5:9b", "parameters": {"num_ctx": m.OLLAMA_CTX}, "stream": False}) in state["calls"]
-    cfg = (d / "Documents" / "My Games" / "Mantella" / "config.ini").read_text()
+    cfg = ini.read_text()
     assert "fast_response_mode = False" in cfg and "mantella-qwen3.5-9b" in cfg
-    ini = d / "Documents" / "My Games" / "Mantella" / "config.ini"
     settings_updates(d, m, ini, state, run)
+    moved_folder(root / "old place", d, m, ini, run)
+    assert ini.with_name("config.ini.before-coop").read_text() == own, "never overwritten with our own settings"
     (d / EXE).rename(d / EXE.with_name("Mantella.exe.mohidden"))
     state["ctx"] = 8192
     code, out = run("check")
@@ -588,6 +596,32 @@ def settings_updates(d: Path, m, ini: Path, state: dict, run) -> None:
     assert paths.index("/api/create") < paths.index("/api/generate"), paths
     state["ctx"] = 16384
     print("ok - an update of the settings reaches a PC that is already set up, also after Mantella's own page has saved, and the person's choices stay")
+
+
+def moved_folder(old: Path, d: Path, m, ini: Path, run) -> None:
+    """The install folder was moved, with everything in it: the settings follow. Those of a folder that still exists, or that
+    this copy never wrote, stay."""
+    here, notes = m.MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"], d / ".work" / "mantella_settings.json"
+    m.MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"] = str(old)
+    assert run("setup-host")[0] == 0 and str(old) in ini.read_text()
+    ini.write_text(ini.read_text().replace("lip_generation = ", "lip_generation = Lazy ;", 1), newline="")
+    m.MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"] = here
+    sentences = m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"]
+    m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"] = "3"
+    before = ini.read_text()
+    old.mkdir()                                       # a copy of the folder: the first one is still there
+    assert "belong to another folder" in run("backend")[1] and ini.read_text() == before
+    old.rmdir()
+    notes.rename(notes.with_suffix(".away"))          # some other copy, which never wrote these settings
+    assert "belong to another folder" in run("backend")[1] and ini.read_text() == before
+    notes.with_suffix(".away").rename(notes)
+    code, out = run("backend")
+    now = m.read_mantella_config()
+    assert code == 0 and set(re.search("updated: (.*)", out)[1].split(", ")) == {"skyrim_mod_folder", "max_response_sentences_single"}, out
+    assert m.same(now["Game"]["skyrim_mod_folder"], here) and now["LLM"]["max_response_sentences_single"] == "3" and now["TTS"]["lip_generation"].startswith("Lazy")
+    m.MANTELLA_SETTINGS["LLM"]["max_response_sentences_single"] = sentences
+    run("backend")
+    print("ok - after the install folder was moved, Mantella's settings follow, and only then")
 
 
 def other_copy(root: Path) -> None:

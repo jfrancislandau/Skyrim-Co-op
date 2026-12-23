@@ -1169,7 +1169,7 @@ def update_mantella() -> None:
     """Settings that a project update changed reach a PC that is already set up. Never a reason to stop the game.
 
     config.ini is outside the project folder, one for the whole PC. A second copy of the project (a test, a worktree) must
-    leave it and the model alone: only setup-host makes them belong to another folder."""
+    leave it and the model alone: only setup-host, or moving the whole folder, makes them belong to another one."""
     if not settings_are_ours():
         theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder")
         print(f"Mantella's settings belong to another folder ({theirs or 'none'}) and stay as they are. setup-host changes that.")
@@ -1320,9 +1320,18 @@ def same(a: str | None, b: str | None) -> bool:
 
 
 def settings_are_ours() -> bool:
-    """config.ini is one for the whole PC: does it belong to this copy of the project?"""
-    theirs = read_mantella_config().get("Game", {}).get("skyrim_mod_folder", "")
-    return os.path.normcase(os.path.normpath(theirs)) == os.path.normcase(os.path.normpath(MANTELLA_SETTINGS["Game"]["skyrim_mod_folder"]))
+    """config.ini is one for the whole PC: does it belong to this copy of the project? Also when the copy was moved since it
+    wrote them: the folder they name is the one it noted then (its notes moved along), and nothing is there any more."""
+    def folder(settings: dict) -> str:
+        return os.path.normcase(os.path.normpath(settings.get("Game", {}).get("skyrim_mod_folder", "")))
+    theirs = folder(read_mantella_config())
+    return theirs == folder(MANTELLA_SETTINGS) or (theirs == folder(load_state(SETTINGS_STATE)) != folder({}) and not os.path.exists(theirs))
+
+
+def settings_are_own() -> bool:
+    """Is config.ini that of a Mantella outside the co-op? Any copy of the project writes the name of its own model."""
+    now = read_mantella_config()
+    return bool(now) and now.get("LLM", {}).get("model") != OLLAMA_MODEL and not settings_are_ours()
 
 
 def patch_ini(text: str, settings: dict[str, dict[str, str]]) -> str:
@@ -1467,8 +1476,8 @@ def write_mantella_settings(everything: bool) -> list[str]:
     if new:
         p.parent.mkdir(parents=True, exist_ok=True)
         if text:
-            first = p.with_name("config.ini.before-coop")   # as it was before the first setup-host; the other: before the last change
-            (first if everything and not first.exists() else p.with_name("config.ini.before-update")).write_bytes(p.read_bytes())
+            # the person's own file, from a Mantella outside the co-op, or our own before its last change
+            p.with_name("config.ini.before-coop" if settings_are_own() else "config.ini.before-update").write_bytes(p.read_bytes())
         p.write_text(patch_ini(text, new), encoding="utf-8", newline="")
     people = mantella_user_folder() / "data" / "Skyrim" / "character_overrides" / CHARACTER_FILE
     is_ = people.read_text(encoding="utf-8", errors="replace") if people.exists() else None
@@ -1517,15 +1526,21 @@ def runs_voices_now() -> None:
 
 
 def cmd_setup_host(a) -> int:
-    ok = ensure_ollama_model(a.pull, a.progress)
+    if not ensure_ollama_model(a.pull, a.progress):
+        return 1   # and config.ini stays as it is: it may be the one of a Mantella that this person uses in another Skyrim
     changed = write_mantella_settings(everything=True)
     print(f"Mantella config {'written' if changed else 'already set'}: {mantella_config_path()}")
-    if ok and a.untested:
+    if a.untested:
         print("Next: check --reply --ready")
-    elif ok:
+    else:
         runs_voices_now()
         print("This PC can run the AI voices.")
-    return 0 if ok else 1
+    return 0
+
+
+def cmd_whose(a) -> int:
+    print("own" if settings_are_own() else "coop" if read_mantella_config() else "none")
+    return 0
 
 
 def running_model(model: str) -> dict:
@@ -1653,6 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--progress", action="store_true", help="with --pull: say all the time how far the download is (for tools/voices-setup.ps1)")
     s.add_argument("--untested", action="store_true", help="don't let this PC run voices yet: check --reply --ready does, once an answer was good")
     s.set_defaults(fn=cmd_setup_host)
+    s = sub.add_parser("whose", help="whose settings are in Mantella's config.ini: none, coop, or own (of a Mantella outside the co-op; setup-host replaces them)")
+    s.set_defaults(fn=cmd_whose)
     s = sub.add_parser("check", help="check Mantella, Ollama and the profile on this PC")
     s.add_argument("--reply", action="store_true", help="also load the model, time one answer and see that it fits the GPU")
     s.add_argument("--ready", action="store_true", help="like --reply, and when all is good, this PC runs voices from now on (after setup-host --untested)")

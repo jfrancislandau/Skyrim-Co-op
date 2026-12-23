@@ -36,7 +36,7 @@ failure, reboot or step the person did. The exit code says what happened:
 |---|---|---|
 | 0 | identical to the host | the hand-off (step 6) |
 | 2 | waiting for the person | read the `YOUR TURN` lines: Steam console (step 2), Nexus downloads (step 4), or a prerequisite only the person can fix (step 1). Help with it, then run it again. |
-| 1 | failed | read the `FAILED` line and the output above it (full log: newest file in `.work\update-logs`). Fix what it names (see "When verify says DIFFERENT"), then run it again. |
+| 1 | failed | read the `FAILED` line, which starts with the reason, and the output above it (full log: newest file in `.work\update-logs`). Fix what it names (see "When verify says DIFFERENT"), then run it again. |
 | 3 | only with `-Check`: a newer release is available | |
 
 - `-Unattended` never waits for the keyboard. It then answers **yes** to
@@ -94,9 +94,10 @@ use `py -3.12` or `%LOCALAPPDATA%\Programs\Python\Python312\python.exe`.
 
 Only the person can install Steam, buy or install Skyrim, switch the game
 language to English, or free disk space. Ask them. Keep this folder out of
-OneDrive and Program Files, and keep its path short (`C:\Games\SkyrimCoop` is
-ideal). If it's in the wrong place, ask the person to move it **before**
-building anything.
+OneDrive, Program Files and Steam's own Skyrim folder, and keep its path short
+(`C:\Games\SkyrimCoop` is ideal). If it's in the wrong place, ask the person to
+move it **before** building anything. A finished folder can be moved too ("Move it
+to another folder" in `README.md`): run the updater once in the new place.
 
 ### 2. Steam depots (the person does this)
 The setup runs game exe 1.6.1170, which Steam only provides through its console.
@@ -148,7 +149,8 @@ each other's tabs.
 - If a link is dead, the file is hidden or archived, or `adopt` never accepts
   a file you downloaded, stop. Tell the person to ask the host, and include
   the mod name and link.
-- Optional mods (`--all`) aren't needed. `status` counts only the needed ones.
+- Optional mods (`--all`) aren't needed. `status` counts only the needed ones,
+  and `adopt` leaves the files of the others where they are.
 - Don't handle the person's passwords or API keys. They sign in themselves.
 
 ### 5. Install and verify
@@ -266,6 +268,10 @@ Mantella's `config.ini`:
 ```powershell
 & $py -I tools\mantella_mirror.py setup-host --pull
 ```
+`config.ini` is one file for the whole PC. If the person already uses Mantella in another
+Skyrim (`mantella_mirror.py whose` says `own`), tell them first that its settings are
+replaced and that the old ones stay in `Documents\My Games\Mantella` as
+`config.ini.before-coop`. Without the model nothing is written.
 It must end with `This PC can run the AI voices.` Nothing else has to be
 downloaded: the voices (Piper) and the speech recognition (Moonshine) come with
 the Mantella mod.
@@ -322,8 +328,12 @@ those ports again.
   If the other player hears nothing, both leave and this player goes back in
   first.
 - The party leader stays the same whoever hosts, so quests keep syncing from them: the
-  player who hosted the first time the two played together. The first invite tells the
-  other game to follow, also when both hosted alone before that.
+  player who hosted the first time the two played together. An invite that ends with
+  `Leader: the sender` tells the other game to follow, also when both hosted alone before
+  that. If both hosted alone and it doesn't end like that (its sender first played with an
+  older release), both games may count as leader. If the wrong player leads then, that
+  player presses F2, opens **Player Manager** and picks **Make leader** on the other one,
+  maybe again the next time.
 - NPCs don't remember conversations held on the other PC: Mantella keeps those
   in `Documents\My Games\Mantella` on the PC that ran it.
 
@@ -331,7 +341,8 @@ those ports again.
 | What | Do |
 |---|---|
 | `The router did not open the ports` | Turn on UPnP in the router, or forward UDP 10578 and TCP 10579 to this PC. The person does that. With ports forwarded by hand this line stays (nothing here can check them), and the invite works. |
-| `Your internet address is new` | The person clicks **Copy invite** in **Host this session** and sends it. The other player clicks **Join friend**. |
+| `Your internet address is new`, or the other player's game says `Can't reach ... yet` | The person clicks **Copy invite** in **Host this session**, which looks the address up again, and sends it. The other player closes Skyrim and clicks **Join friend**. |
+| `the invite uses your ZeroTier address`, but the other player isn't on that ZeroTier network | Turn on UPnP in the router or turn ZeroTier off (the person does that). Then **Stop hosting** and **Start hosting**, and send the new invite. |
 | `Your router has no public address of its own` | Port forwarding can't work on that connection. Use ZeroTier (`COOP_GUIDE.md`, Networking). |
 | The other player can't connect, but the ports are open | The firewall prompt was missed (step 1 above). |
 | The other player connects but hears no NPCs | Python isn't allowed in the firewall, or TCP 10579 isn't forwarded. The relay window says when they connect. |

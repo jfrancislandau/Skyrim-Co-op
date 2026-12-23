@@ -20,7 +20,7 @@ SCRIPTS = "\n".join((ROOT / "tools" / n).read_text(encoding="utf-8") for n in
 # Bold words that are not in our scripts: names, Windows, Nexus, the game
 OTHERS = {"Windows 10 or 11", "Skyrim Special Edition", "Steam", "English", "Nexus Mods", "The makers", "The player who hosts", "SkyrimCoop-Setup.cmd", "Keep",
           "More info > Run anyway", "You can leave it on", "You can turn it off yourself", "Issues", "i", "Slow download", "Fast download", "Standard download",
-          "End", "Load", "New", "F2", "Disconnect", "Connect", "^"}
+          "End", "Load", "New", "F2", "Player Manager", "Make leader", "Disconnect", "Connect", "^"}
 
 
 def test_numbers():
@@ -50,7 +50,7 @@ def test_buttons_and_messages():
     assert not lost, f"not in any script: {lost}"
     assert "'Copy line {0}'" in SCRIPTS
     for words in ("Steam is still downloading or updating it", "Steam has an update for Skyrim waiting", "Skyrim is open", "Verify integrity",
-                  "Nothing has arrived in ", "Only your friend can talk to NPCs", "SIGNATURE CHECK FAILED", "Content blocking",
+                  "Nothing has arrived in ", "There is a Mod Organizer of your own in ", "Only your friend can talk to NPCs", "SIGNATURE CHECK FAILED", "Content blocking",
                   "not set up on either PC yet", "Page open", "Downloaded", "Another version", "Not complete", "Damaged", "Not on Nexus", "ContentCatalog.txt.1_7_backup"):
         assert words in GUIDE and words in SCRIPTS, words
     assert "matches the makers' release" in SCRIPTS and "does not match the makers' release" in GUIDE
@@ -70,6 +70,18 @@ def test_first_game():
         assert "the server and the AI voices" in chapter(name) and "black windows" in chapter(name).lower(), name
 
 
+def test_both_hosted_alone():
+    """Only an invite that says who leads settles it then. One of a PC with saves from an older release doesn't (friend-host.ps1, Save-Lead)."""
+    assert "$text += '  Leader: the sender'" in SCRIPTS
+    coop, claude = (re.sub(r"\s+", " ", (ROOT / f).read_text(encoding="ascii")) for f in ("COOP_GUIDE.md", "FRIEND_CLAUDE.md"))
+    for text, start in ((chapter("The first time you play"), "already played alone"), (coop, "If you both hosted alone before"), (claude, "also when both hosted alone before")):
+        part = text[text.index(start) - 100:][:650]
+        for words in ("Leader: the sender", "older release", "both games may count as leader"):
+            assert words in part, (words, part)
+    for text in (chapter("The first time you play"), coop, claude):
+        assert "**Make leader** on the other one" in text and "again the next time" in text
+
+
 def test_not_getting_in():
     """What the windows say when the other player can't join, and what the guide says to that."""
     together = chapter("Play together")
@@ -81,7 +93,26 @@ def test_not_getting_in():
     for service in re.findall(r"'https://([a-z.]+)/'", (ROOT / "tools" / "friend-host.ps1").read_text(encoding="ascii")):   # who is asked for the address
         assert service in chapter("What it changes on your PC") and service in (ROOT / "COOP_GUIDE.md").read_text(encoding="ascii"), service
     coop = (ROOT / "COOP_GUIDE.md").read_text(encoding="ascii")
+    # Join friend is off while Skyrim runs (launcher.ps1), and a new address can come in the middle of a game
+    for text in (together[together.index("It worked before"):], coop[coop.index("- **The chat keeps saying"):], coop[coop.index("- *Your address is new*"):]):
+        order = [text.find(w) for w in ("**Copy invite**", "closes Skyrim", "**Join friend**")]
+        assert -1 not in order and order == sorted(order) and order[2] < 500, (order, text[:500])
     assert "skymod.py" not in coop[coop.index("## When something goes wrong"):coop.index("## Only on the makers' PC")], "nobody told them where to type that"
+
+
+def test_remove_again():
+    """Nobody loses their own Ollama models or their own Mantella by following the steps."""
+    remove, voices = chapter("Remove it again"), chapter("Talk to NPCs: the AI voices")
+    assert "Then close both windows, Host this session and Skyrim Co-op" in remove
+    yes, no = remove.index("**Yes:** keep it"), remove.index("**No:** Windows Settings > Apps: remove Ollama. Then delete the folder `.ollama`")
+    mirror = (ROOT / "tools" / "mantella_mirror.py").read_text(encoding="utf-8")
+    for what in ("OLLAMA_MODEL", "OLLAMA_BASE_MODEL"):
+        assert yes < remove.index(f"`ollama rm {re.search(rf'(?m)^{what} = .(.+?)[\"\']', mirror)[1]}`") < no, what
+    assert remove.count("remove Ollama") == 1 and "`Mantella`: delete it only if you never used Mantella outside the co-op" in remove
+    file = re.search(r'CHARACTER_FILE = "(.+?)"', mirror)[1]
+    for text in (remove, voices, chapter("What it changes on your PC"), mirror, SCRIPTS):
+        assert "config.ini.before-coop" in text
+    assert file in remove and "the window says so before you start" in voices
 
 
 def test_missing_programs():
@@ -103,11 +134,30 @@ def test_folder_and_going_on():
     assert "function Test-Started" in SCRIPTS and "it asks you once more" in SCRIPTS
     # The kit has its folder for itself, so the guide may say "Delete the install folder"
     assert "or a folder with other things in it, the setup makes a folder `SkyrimCoop` there and uses only that one" in folder
+    assert 'the window says "This folder belongs to Skyrim", and **Install here** stays grey' in folder and '"This folder belongs to Skyrim. ' in SCRIPTS
     assert "It gets a folder of its own there: " in SCRIPTS and "**Open folder** to see which one the install folder is" in chapter("Remove it again")
     assert "click **Continue now**, or double-click `SkyrimCoop-Setup.cmd` again later" in GUIDE and "start SkyrimCoop-Setup.cmd again later" in SCRIPTS
     assert "click **Update** again later" in chapter("Updates") and "click Update in Skyrim Co-op later" in SCRIPTS
     assert '"the host" where they mean' not in GUIDE and not re.search(r"(?i)\b(tell|send|ask|match(es)?|identical to|different from) the host\b", SCRIPTS), \
         "the windows say \"the makers\""
+
+
+def test_moving():
+    """The setup file in the moved folder sets the shortcut right (update.ps1), and the next Play the voices (mantella_mirror.py)."""
+    move = chapter("Move it to another folder")
+    order = [move.find(w) for w in ("**Stop hosting**", "close both windows", "Move the whole install folder. Don't copy it", "the `SkyrimCoop-Setup.cmd` that is in the folder",
+                                    "**All done** before you play", "shortcut leads to the new place", "they follow when you click **Play**")]
+    assert -1 not in order and order == sorted(order), order
+    kit = (ROOT / "tools" / "make-friend-kit.ps1").read_text(encoding="utf-8")   # it is in every release, and an update puts it into the folder
+    assert 'Join-Path $kit "SkyrimCoop-Setup.cmd"' in kit and "SkyrimCoop-Setup" not in re.search(r"(?m)^\$NotCopied = .*", SCRIPTS)[0]
+    assert "this folder was moved: corrected" in SCRIPTS and "see *Move it to another folder*, step 3" in chapter("If something goes wrong")
+
+
+def test_your_downloads():
+    """Only what is needed leaves the person's Downloads folder, whichever list they follow."""
+    assert "moves the mod files it needs from your Downloads folder into the install folder. Everything else stays there." in chapter("What it changes on your PC")
+    for name in ("DOWNLOADS.md", "tools/downloads_lock.py"):   # the second writes the first
+        assert "then run `python -I tools/friend.py adopt`" in (ROOT / name).read_text(encoding="utf-8"), name
 
 
 def shipped() -> set[str]:

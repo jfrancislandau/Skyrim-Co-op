@@ -3,11 +3,11 @@ have the files". This test plays the person and the browser.
 
   python -I tools/tests/test_setup_window.py [--shots DIR] [test ...]     (Windows; about 8 minutes; --shots keeps the pictures)
 
-The windows run on a desktop of their own that nobody sees. Everything else is in a temporary folder: the real Downloads,
-registry and Steam are not used, no page is opened, nothing is installed, and Nexus is a stand-in on this PC. Most tests run
-the window with update.ps1 without its main part. The ones with a "Published" release start where a person does, with the
-setup file: they sign a small release with a key of their own, and only the big steps (Mod Organizer, the copy of the game,
-installing) are pretended."""
+The windows run on a desktop of their own that nobody sees. Everything else is in a temporary folder: the real Downloads and
+Steam are not used, no page is opened, nothing is installed, and Nexus is a stand-in on this PC. In the registry the scripts
+get a key of the test's own, which is deleted after each one. Most tests run the window with update.ps1 without its main
+part. The ones with a "Published" release start where a person does, with the setup file: they sign a small release with a
+key of their own, and only the big steps (Mod Organizer, the copy of the game, installing) are pretended."""
 from __future__ import annotations
 
 import argparse
@@ -34,6 +34,7 @@ TOOLS = HERE.parent
 sys.path[:0] = [str(TOOLS), str(HERE)]
 from test_pc_and_downloads import entry, nexus_stand_in, web  # noqa: E402
 
+REG_KEY = rf"Software\SkyrimCoopTest{os.getpid()}"
 PS = os.path.join(os.environ["WINDIR"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 MAIN = r'''# ------------------------------------------------------------------ main (of the test)
 try {
@@ -58,7 +59,7 @@ steam_dir = lambda: Path(_SIM["steam"]) if _SIM["steam_there"] else None
 skyrim_dir = lambda s: _game if s else None
 DATA_1_7_104 = {"Data/Skyrim.esm": 7}
 free_space = lambda p: _SIM["free"]
-folder_check = lambda: ("ok", "C:\\\\Games\\\\SkyrimCoop", False)
+folder_check = lambda game: ("ok", "C:\\\\Games\\\\SkyrimCoop", False)
 disk_need = lambda game: (82e9, 0)
 pccheck.script_policy = lambda: _SIM["policy"]
 pccheck.smart_app_control = lambda: _SIM["sac"]
@@ -273,6 +274,19 @@ def swap(text: str, *pairs) -> str:
     return text
 
 
+# setup.ps1 and update.ps1 note the install folder in the registry: never in the real key
+REGISTRY = ("'HKCU:\\Software\\SkyrimCoop'", f"'HKCU:\\{REG_KEY}'", 1)
+
+
+def remembered() -> str | None:
+    """The install folder in the test's own registry key."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_KEY) as h:
+            return winreg.QueryValueEx(h, "InstallDir")[0]
+    except OSError:
+        return None
+
+
 def write_kit(kit: Path, list_: list[dict], updater: str, sim: str, kit_id: str = "k") -> None:
     (kit / "tools").mkdir(parents=True)
     shutil.copytree(TOOLS / "skylib", kit / "tools" / "skylib", ignore=shutil.ignore_patterns("__pycache__"))
@@ -290,7 +304,7 @@ def build(t: Path, list_: list[dict], **sim) -> tuple[Path, dict]:
     kit = t / "kit folder"
     head, mark, _ = (TOOLS / "update.ps1").read_bytes().decode("ascii").partition("# ------------------------------------------------------------------ main\r\n")
     assert mark
-    write_kit(kit, list_, head + MAIN, SIM_FRIEND)
+    write_kit(kit, list_, swap(head, REGISTRY) + MAIN, SIM_FRIEND)
     return kit, stand_in_pc(t, **sim)
 
 
@@ -317,17 +331,15 @@ def set_sim(env: dict, **values) -> None:
 
 class Published:
     """A signed release on a web server of this PC, and the setup file for it, as make-friend-kit.ps1 makes it. The key, the
-    default folder, the registry key and the desktop are the test's own. winget and Python are only there if the test says so."""
+    default folder and the desktop are the test's own. winget and Python are only there if the test says so."""
 
     def __init__(self, t: Path, notes: str = "New: a first page.", python: bool = True, winget: bool = False, **sim):
         self.t, self.list, self.data = t, *mods()
         self.id = "20261224-1200-aaaaaaaaaaaa"
         self.default, self.file, self.desktop, self.bin = t / "Games" / "SkyrimCoop", t / "web" / "SkyrimCoop-Setup.cmd", t / "Desktop", t / "bin"
-        self.key = rf"Software\SkyrimCoopTest{os.getpid()}"
         for d in (self.file.parent, self.desktop, self.bin):
             d.mkdir()
-        registry = ("'HKCU:\\Software\\SkyrimCoop'", f"'HKCU:\\{self.key}'", 1)
-        updater = swap((TOOLS / "update.ps1").read_bytes().decode("ascii"), registry, ("[Environment]::GetFolderPath('Desktop')", "$env:SIM_DESKTOP", 2),
+        updater = swap((TOOLS / "update.ps1").read_bytes().decode("ascii"), REGISTRY, ("[Environment]::GetFolderPath('Desktop')", "$env:SIM_DESKTOP", 2),
                        ("\"$env:ProgramFiles\\Python3*\\python.exe\", 'C:\\Python3*\\python.exe'", "'Q:\\nothing'", 1))
         rel = t / "release"
         write_kit(rel, self.list, updater, SIM_FRIEND + SIM_STEPS, self.id)
@@ -347,7 +359,7 @@ class Published:
         kit = (TOOLS / "make-friend-kit.ps1").read_text(encoding="utf-8")
         header = [line.strip().rstrip(",")[1:-1] for line in re.search(r"\$header = @\(\n(.*?)\n\s*\) -join", kit, re.S).group(1).split("\n")]
         assert header[0].startswith("<#") and header[-1] == "#>"
-        self.setup = "\n".join(header) + "\n" + swap((TOOLS / "setup.ps1").read_text(encoding="ascii"), registry, ("'C:\\Games\\SkyrimCoop'", f"'{self.default}'", 1),
+        self.setup = "\n".join(header) + "\n" + swap((TOOLS / "setup.ps1").read_text(encoding="ascii"), REGISTRY, ("'C:\\Games\\SkyrimCoop'", f"'{self.default}'", 1),
             ("__REPO__", "nobody/nothing", 1), ("__BRANCH__", "main", 1), ("__PUBKEY__", self.sign(b"")[0], 1))
         self.write_setup()
         self.env = stand_in_pc(t, **sim) | {"SIM_DESKTOP": str(self.desktop)}
@@ -379,18 +391,7 @@ class Published:
     def online(self):
         with web(lambda path, body: self.zip) as (url, self.asked):
             self.env["SKYCOOP_SOURCE_URL"] = url + "/release.zip"
-            try:
-                yield self
-            finally:
-                with contextlib.suppress(OSError):
-                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, self.key)
-
-    def remembered(self) -> str | None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.key) as h:
-                return winreg.QueryValueEx(h, "InstallDir")[0]
-        except OSError:
-            return None
+            yield self
 
     def download(self, *entries) -> None:
         for x in entries:
@@ -423,8 +424,10 @@ def test_first_page(t: Path):
         until(lambda: win.enabled("Start"), "Start", win)
         win.see("From Nexus Mods: 12 files")
         assert not win.button("Get Steam")
+        assert remembered() is None
         win.click("Start")
         win.see("Your turn: mod files from Nexus")
+        assert remembered() == str(kit), "the updater noted its folder somewhere else"
         win.click("Stop for now")
         win.see("Paused: waiting for you")
         # started once: the page doesn't come again
@@ -718,13 +721,13 @@ def test_another_drive(t: Path):
             text = third.see("Nothing is lost.")
             assert text == "Nothing is lost. Click Continue now, or start SkyrimCoop-Setup.cmd again later: it continues where it stopped.", text
             closed(third)
-            assert here.remembered() == str(other) and not (here.default / "MO2").exists()
+            assert remembered() == str(other) and not (here.default / "MO2").exists()
             # The first window is still open. A look at its page doesn't make the setup forget where it was started
             first.click("Continue now")
             first.see("Before we start: this PC")
             first.click("Stop for now")
             first.see("If you want another folder or drive")
-            assert here.remembered() == str(other)
+            assert remembered() == str(other)
             # Started: from now on it goes on there by itself
             wins.append(fourth := SetupFile(here))
             fourth.kit = other
@@ -740,11 +743,11 @@ def test_another_drive(t: Path):
             assert nothing_asked(fifth)
             closed(fifth)
             # Start in the first window after all: now that one is the last that was started
-            assert here.remembered() == str(other)
+            assert remembered() == str(other)
             first.click("Continue now")
             first.click("Start")
             first.see("Your turn: mod files from Nexus")
-            assert here.remembered() == str(here.default)
+            assert remembered() == str(here.default)
         finally:
             for win in wins:
                 win.kill()
@@ -774,7 +777,12 @@ def test_folder_with_other_things(t: Path):
             win.type(str(here.default), str(t / "my [mods]"))
             win.see("Please choose another folder. The setup can't use one with [ ]")
             assert not win.enabled("Install here")
-            win.type(str(t / "my [mods]"), str(games))
+            game = t / "steam" / "steamapps" / "common" / "Skyrim Special Edition"
+            (game / "SkyrimSE.exe").write_bytes(b"x")
+            win.type(str(t / "my [mods]"), str(game))
+            win.see("This folder belongs to Skyrim. The setup makes a copy of the game, so please choose a folder outside it")
+            assert not win.enabled("Install here")
+            win.type(str(game), str(games))
             assert win.see("It gets a folder of its own there: ").startswith(f"It gets a folder of its own there: {games}\\SkyrimCoop\r\nDrive ")
             win.click("Install here")
             win.kit = games / "SkyrimCoop"
@@ -794,7 +802,7 @@ def test_folder_with_other_things(t: Path):
             win.see("Before we start: this PC")
             closed(win)
             assert not lost() and not (games / "SkyrimCoop" / "SkyrimCoop").exists()
-            # An older setup file still mixes: then the updater must not take these files for an old kit
+            # An older setup file still mixes. With a Mod Organizer of the person there, the updater stops before it takes that over
             until(clear, "the closed windows let go of the folder", win)
             fill()
             here.write_setup(("-or (Test-OtherThings $dir)", "", 1))
@@ -803,13 +811,34 @@ def test_folder_with_other_things(t: Path):
             win.type(str(here.default), str(games))
             win.click("Install here")
             win.kit = games
+            said = win.see("There is a Mod Organizer of your own in")
+            assert "Please download the new one from the makers' page and start it" in said and win.button("Something went wrong"), said
+            assert not lost("Update.cmd") and not (games / "tools" / "friend.py").exists() and remembered() != str(games)
+            closed(win)
+            # the new setup file makes a folder of its own there, whatever the older one left
+            here.write_setup()
+            wins.append(win := SetupFile(here))
+            win.see(ASK)
+            win.type(str(here.default), str(games))
+            win.see(f"It gets a folder of its own there: {games}\\SkyrimCoop")
+            closed(win)
+            # Without one it goes on there, and must not take the other files for an old kit
+            until(clear, "the closed windows let go of the folder", win)
+            fill()
+            shutil.rmtree(games / "MO2")
+            here.write_setup(("-or (Test-OtherThings $dir)", "", 1))
+            wins.append(win := SetupFile(here))
+            win.see(ASK)
+            win.type(str(here.default), str(games))
+            win.click("Install here")
+            win.kit = games
             win.see("Before we start: this PC")
-            assert not lost("Update.cmd") and (games / "tools" / "friend.py").exists()
+            assert not lost("Update.cmd", "MO2/ModOrganizer.ini") and (games / "tools" / "friend.py").exists()
             closed(win)
             until(clear, "the closed windows let go of the folder", win)
-            # A kit from before the updater: that one it does clean up, and it stays where it is
+            # A kit from before the updater, with its Mod Organizer: that one it does clean up, and it stays where it is
             old = t / "old kit"
-            for f, text in {"kit/kit-info.json": '{"kit_id": "20261209-0000-x"}', "tools/gone.ps1": "old", "modlist/gone.json": "old", "my notes.txt": "mine"}.items():
+            for f, text in {"kit/kit-info.json": '{"kit_id": "20261209-0000-x"}', "tools/gone.ps1": "old", "modlist/gone.json": "old", "MO2/ModOrganizer.ini": "the kit's", "my notes.txt": "mine"}.items():
                 (old / f).parent.mkdir(parents=True, exist_ok=True)
                 (old / f).write_text(text)
             here.write_setup()
@@ -838,7 +867,7 @@ def test_nothing_unusual(t: Path):
             assert win.see("What's new:") == "What's new:\r\nA first page. New: more buttons."
             win.see("All done")
             win.see("Open Skyrim Co-op")
-            assert nothing_asked(win, "pc", "downloads") and here.remembered() == str(here.default)
+            assert nothing_asked(win, "pc", "downloads") and remembered() == str(here.default)
             log = [e["text"] for e in win.events() if e["t"] == "log"]
             assert "   what's new: A first page. New: more buttons." in log, log
             closed(win)
@@ -867,6 +896,43 @@ def test_nothing_unusual(t: Path):
         checked = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(here.default / "tools" / "update.ps1"), "-Check"], env=here.env,
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, creationflags=0x08000000)
         assert checked.returncode == 0 and json.loads((here.default / ".work" / "update-check.json").read_text())["notes"].startswith("A first page."), checked
+
+
+def test_moved(t: Path):
+    """The person moves the finished folder and starts the setup file in it: the shortcut on the desktop follows."""
+    new, lnk = t / "Drive E" / "Skyrim", t / "Desktop" / "Skyrim Co-op.lnk"
+
+    def leads_to() -> str:
+        return subprocess.run([PS, "-NoProfile", "-Command", f"(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}').Arguments"], capture_output=True, text=True).stdout
+
+    def move() -> bool:
+        with contextlib.suppress(OSError):
+            here.default.rename(new)
+        return new.exists()
+    with Published(t).online() as here:
+        wins = [win := SetupFile(here)]
+        try:
+            here.download(*here.list)
+            win.click("Install here")
+            win.click("Start")
+            win.see("All done")
+            closed(win)
+            assert f'"{here.default}\\tools\\launcher.ps1"' in leads_to()
+            new.parent.mkdir()
+            until(move, "the closed windows let go of the folder", win)
+            here.file = Path(shutil.copy2(here.file, new))
+            for deleted in (False, True):
+                if deleted:
+                    lnk.unlink()
+                wins.append(win := SetupFile(here))
+                win.kit = new
+                win.see("All done")
+                closed(win)
+                assert nothing_asked(win) and remembered() == str(new) and lnk.exists() != deleted
+                assert deleted or f'"{new}\\tools\\launcher.ps1"' in leads_to(), leads_to()
+        finally:
+            for win in wins:
+                win.kill()
 
 
 def test_no_winget(t: Path):
@@ -981,6 +1047,8 @@ if __name__ == "__main__":
                 try:
                     test(Path(tmp))
                 finally:
+                    with contextlib.suppress(OSError):
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, REG_KEY)
                     if a.shots and (Path(tmp) / "shots").exists():
                         shutil.copytree(Path(tmp) / "shots", a.shots / name, dirs_exist_ok=True)
             print(f"ok   {name}", flush=True)

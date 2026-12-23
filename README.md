@@ -75,6 +75,10 @@ Documents or in Program Files. Below the folder it says how much space is free o
 that drive. If that is orange, it is too little: choose another drive, or make room
 first. Then click **Install here**.
 
+Don't pick Skyrim's own folder in Steam either. The setup makes a copy of the game, so
+it needs a folder outside it. For that one the window says "This folder belongs to
+Skyrim", and **Install here** stays grey.
+
 If you pick a whole drive, or a folder with other things in it, the setup makes a folder
 `SkyrimCoop` there and uses only that one. The window says so. Your own files stay as
 they are.
@@ -176,8 +180,11 @@ leader. You can swap who hosts later: the leader stays the same.
 
 Did you click **Play** first, and it asks **Who hosts this time?** Only one of you clicks
 **This PC hosts**. The other one clicks **My friend hosts**, and needs the invite for that.
-Has each of you already played alone, hosting on your own PC? That does no harm: do steps 1
-to 3 now. The one who sends the invite leads.
+Has each of you already played alone, hosting on your own PC? Do steps 1 to 3 now, and look at
+the invite. If it ends with "Leader: the sender", the one who sends it leads. If it doesn't, that
+player first played with an older release, and now both games may count as leader. Does the wrong
+player lead then? That player presses **F2**, opens **Player Manager** and picks **Make leader**
+on the other one. You may need that again the next time you play.
 
 Then, on both PCs:
 
@@ -225,8 +232,9 @@ this session** and the other **Join friend**.
 - The internet provider or a phone hotspot lets nobody in: let the other one host,
   or use ZeroTier (**Co-op guide**, *Networking*).
 - It worked before, and now the game says "Can't reach ... yet"? The player who hosts may
-  have a new internet address. That player clicks **Host this session**, then **Copy
-  invite**, and sends it again. The other one clicks **Join friend**.
+  have a new internet address, also in the middle of a game. That player clicks **Host this
+  session**, which looks the address up again, then **Copy invite**, and sends it. The other
+  one closes Skyrim, copies the invite and clicks **Join friend**.
 
 Host only for somebody you trust: while you host, your PC can be reached from the
 internet, and the password is what protects it. **Stop hosting** closes that again. Ports
@@ -265,12 +273,16 @@ nothing, and what you say stays on your PC.
    meanwhile, but don't start Skyrim. If you close the window, it goes on next time. Try
    not to restart the PC during the big download: it may have to start over.
 4. If it stops, it says what to do. Do that, then click **Try again** or **Check again**.
-   Until it has worked, nothing changes in your game.
+   Until it has worked, nothing changes in your co-op game.
 5. At **The AI voices work on this PC**, click **Open sound settings** and look under
    Input: the right microphone should be picked, and its bar should move when you speak.
 6. Click **Play**. Mantella, the program for the voices, opens a window of its own with the
    game: leave that open too. In the game, talk to an NPC and pick *I want to speak with
    you*, or cast the Mantella spell on them. Then just speak.
+
+**You already use Mantella in your normal Skyrim?** Both use the same settings. This setup
+replaces them as soon as the language model is here, and the window says so before you
+start. Your old ones are kept as `config.ini.before-coop` in `Documents\My Games\Mantella`.
 
 "Only your friend can talk to NPCs" means that the other PC has the voices and yours
 doesn't. "AI voices: not set up on either PC yet" means that one of you has to set them
@@ -289,6 +301,9 @@ yourself: the two PCs would no longer match.
 ## If something goes wrong
 - **The setup or an update stops:** do what the window says, then click **Try again** or
   **Continue now**. Nothing is lost.
+- **"There is a Mod Organizer of your own in ...":** your `SkyrimCoop-Setup.cmd` is an
+  older one. Nothing was installed, and your Mod Organizer is as it was. Download the file
+  again from this page and start that one: it makes a folder of its own.
 - **A crash, or anything in the game:** click **Send logs**. It saves a zip on your
   Desktop and copies it, so you can paste it with Ctrl+V. Passwords are taken out. Your
   Windows user name can still be in it, so send it only in a private message.
@@ -302,6 +317,8 @@ yourself: the two PCs would no longer match.
   normal game writes that file, and this one can crash with it.
 - **No shortcut on the desktop:** double-click `Launcher.cmd` in the install folder.
   `Update.cmd` there does the same as **Update**.
+- **The shortcut does nothing, after you moved the install folder:** see *Move it to
+  another folder*, step 3.
 
 **How to tell the makers:** if they have opened it, use **Issues** at the top of this
 page. Everybody can read that, so write what the window said, but put no logs and no
@@ -320,7 +337,7 @@ As far as we know, this is everything outside that folder:
 | What | Where |
 |---|---|
 | Shortcut | **Skyrim Co-op** on the desktop. |
-| Your downloads | The setup moves the mod files it needs from your Downloads folder into the install folder. |
+| Your downloads | The setup moves the mod files it needs from your Downloads folder into the install folder. Everything else stays there. |
 | Programs, only if they were missing, and it asks first | Python, 7-Zip, Visual C++ and Microsoft's DirectX files. |
 | Two older parts of the game | `steamapps\content\app_489830` in the Steam folder, about 8.6 GB. |
 | One Skyrim file gets another name | `ContentCatalog.txt` in `%LOCALAPPDATA%\Skyrim Special Edition`, because this game can crash with it. It stays there as `ContentCatalog.txt.1_7_backup`, and your normal Skyrim can write a new one. |
@@ -329,21 +346,46 @@ As far as we know, this is everything outside that folder:
 | Windows firewall | What you allow there: the server ("Multiplayer Server for Bethesda games") and Python. |
 | Your router, only while you host | UDP and TCP 10578 and TCP 10579 lead to your PC. **Stop hosting** closes them. If the router doesn't tell your internet address, which the invite needs, `checkip.amazonaws.com` or `api.ipify.org` is asked for it. |
 | **Send logs**, only when you click it | A zip on the desktop. |
-| **Set up AI voices**, only when you do that | Ollama, which then starts with Windows. Its model in the folder `.ollama` in your user folder, 6.6 GB. numpy, a small addition to Python. `Documents\My Games\Mantella`: settings, and what the NPCs remember. |
+| **Set up AI voices**, only when you do that | Ollama, which then starts with Windows. Its model in the folder `.ollama` in your user folder, 6.6 GB. numpy, a small addition to Python. `Documents\My Games\Mantella`: settings, and what the NPCs remember. If you used Mantella before, your old settings are there as `config.ini.before-coop`. |
+
+## Move it to another folder
+1. Close Skyrim. If this PC hosts: **Host this session**, then **Stop hosting**. Then
+   close both windows, Host this session and Skyrim Co-op: while one is open, Windows
+   can't move the folder.
+2. Move the whole install folder. Don't copy it: as long as the old one is there, the
+   shortcut stays with it. For the new place, the same rules apply as in step 2 of
+   *Install*.
+3. Double-click the `SkyrimCoop-Setup.cmd` that is in the folder, and wait for **All
+   done** before you play. It checks everything, and gets the latest update if there is one.
+
+Then the **Skyrim Co-op** shortcut leads to the new place. If you had deleted it, it stays
+deleted: use `Launcher.cmd` in the folder. If you set up the AI voices, they follow when you
+click **Play**. On the PC that hosts, the Windows firewall may ask again: click **Allow**.
 
 ## Remove it again
 1. If this PC hosts: **Host this session**, then **Stop hosting**. Click **Open folder**
-   to see which one the install folder is. Then close the Skyrim Co-op window.
+   to see which one the install folder is. Then close both windows, Host this session and
+   Skyrim Co-op: while one is open, Windows can't delete the folder.
 2. To keep your co-op characters, copy `MO2\profiles\Coop\saves` somewhere first.
 3. Delete the install folder and the **Skyrim Co-op** shortcut.
 4. In the Steam folder, delete `steamapps\content\app_489830` (8.6 GB). You can do that
    as soon as the setup has said **All done**: only a new installation needs it.
-5. Windows Settings > Apps: remove Ollama if you set up the voices, then delete the folder
-   `.ollama` in your user folder if it is still there. Remove Python, 7-Zip and Visual C++
-   only if you know that nothing else uses them.
-6. Windows Security > Firewall & network protection > Allow an app through firewall:
+5. If you set up the AI voices, did you have Ollama before that?
+   - **Yes:** keep it, your own models are in it. Remove only the model of the co-op: press
+     the Windows key, type `cmd` and press Enter. Type `ollama rm mantella-qwen3.5-9b` and
+     press Enter. If you don't use `qwen3.5:9b` yourself, type `ollama rm qwen3.5:9b` too:
+     that frees the 6.6 GB.
+   - **No:** Windows Settings > Apps: remove Ollama. Then delete the folder `.ollama` in
+     your user folder if it is still there.
+6. Windows Settings > Apps: remove Python, 7-Zip and Visual C++ only if you know that
+   nothing else uses them.
+7. Windows Security > Firewall & network protection > Allow an app through firewall:
    remove "Multiplayer Server for Bethesda games" and Python.
 
 What is left is tiny and does no harm: the registry entries, and the two folders under
-`Documents\My Games`. You can delete `Mantella` there. Keep `Skyrim Special Edition` if you
-play the normal Skyrim.
+`Documents\My Games`:
+- `Skyrim Special Edition`: keep it if you play the normal Skyrim.
+- `Mantella`: delete it only if you never used Mantella outside the co-op. If you did, it
+  holds your own settings and what your NPCs remember. Is there a `config.ini.before-coop`
+  in it? Those are your settings from before: delete `config.ini`, and give that file the
+  name `config.ini`. Then delete `coop_helgen.json` in `data\Skyrim\character_overrides`.

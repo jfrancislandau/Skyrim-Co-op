@@ -8,7 +8,7 @@ Run from the kit folder (the one holding CLAUDE.md). Every command is safe to re
   python -I tools/friend.py stock-game        # build MO2/Stock Game from Steam + the two depots
   python -I tools/friend.py downloads [--json] [--all]   # archives still missing, with links
   python -I tools/friend.py fetch-direct      # download what GitHub has (a few files are there and on Nexus)
-  python -I tools/friend.py adopt [--from DIR] [--copy|--link] [--json]   # pick up finished browser downloads
+  python -I tools/friend.py adopt [--from DIR] [--copy|--link] [--json] [--all]   # pick up finished browser downloads
   python -I tools/friend.py own-files --from DIR   # copy matching archives from a folder or stick of your own
   python -I tools/friend.py pages --files N,N      # does Nexus still have these files? (JSON; needs no account)
   python -I tools/friend.py install [--previous DIR]   # MO2 config + profile + generated files + install every mod
@@ -221,6 +221,15 @@ def skyrim_dir(steam: Path | None) -> Path | None:
             if (d / "SkyrimSE.exe").exists():
                 return d
     return None
+
+
+def game_in_the_way(folder: Path, game: Path | None) -> str | None:
+    """"same", "inside" or "around": how this folder lies to Steam's Skyrim folder, when one is in the other. The game is copied
+    into the install folder, and a copy into itself never ends."""
+    if not game:
+        return None
+    a, b = (os.path.normcase(os.path.realpath(p)).rstrip("\\") + "\\" for p in (folder, game))
+    return "same" if a == b else "inside" if a.startswith(b) else "around" if b.startswith(a) else None
 
 
 def vcredist_version() -> tuple[int, int] | None:
@@ -490,12 +499,16 @@ def other_folder_possible() -> bool:
     return not MO2.exists() and not s.get("started") and not s.get("verified_release")
 
 
-def folder_check() -> tuple[str, str, bool]:
+def folder_check(game: Path | None) -> tuple[str, str, bool]:
     """(state, text, stop) for the folder that everything goes to."""
     root = str(PROJECT).lower()
     inside = lambda d: bool(d) and (root + "\\").startswith(str(d).lower().rstrip("\\") + "\\")
-    where = None
-    if "onedrive" in root or any(inside(os.environ.get(v)) for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")):
+    where, skyrim = None, game_in_the_way(PROJECT, game)
+    if skyrim in ("same", "inside"):
+        where = "is in Steam's Skyrim folder, and the game can't be copied into itself"
+    elif skyrim and other_folder_possible():   # only then: the copy itself works there
+        where = "has Steam's Skyrim in it, and the setup needs a folder of its own"
+    elif "onedrive" in root or any(inside(os.environ.get(v)) for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")):
         where = "is in OneDrive, which would upload all of it"
     elif "program files" in root:
         where = "is in Program Files, where Windows doesn't let the setup write"
@@ -503,7 +516,8 @@ def folder_check() -> tuple[str, str, bool]:
         where = "has a very long path, and Windows can't open the longest file names in it"
     if where:
         do = ("Click Stop for now, start SkyrimCoop-Setup.cmd again and choose a short one, for example C:\\Games\\SkyrimCoop."
-              if other_folder_possible() else "Click Stop for now and close this window. Then move the folder, for example to "
+              if other_folder_possible() else "Please tell the makers." if skyrim == "same" else
+              "Click Stop for now and close this window. Then move the folder, for example to "
               "C:\\Games\\SkyrimCoop, and start the SkyrimCoop-Setup.cmd that is in it.")
         return "todo", f"{PROJECT} {where}. {do}", True
     for guid, name in (("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "on your Desktop"), ("FDD39AD0-238F-46AF-ADB4-6C85480369C7", "in Documents")):
@@ -556,10 +570,10 @@ def check_pc(have_stock_game: bool) -> list[dict]:
     else:
         add("windows", "Windows", "ok", f"{w['version']}, 64-bit")
 
-    add("folder", "Folder", *folder_check())
-
     steam = steam_dir()
     game = skyrim_dir(steam)
+    add("folder", "Folder", *folder_check(game))
+
     need, here = disk_need(game)
     parts = 0 if have_stock_game else steam_parts_left(steam)
     steam_needs = parts + (16e9 if not game and not have_stock_game else 0)
@@ -770,6 +784,12 @@ def cmd_mo2(a) -> int:
 
 def cmd_stock_game(a) -> int:
     info = kit_info()
+    game = skyrim_dir(steam_dir())
+    if game_in_the_way(STOCK, game):   # before anything is copied or cleaned up
+        if game_in_the_way(PROJECT, game) == "inside":
+            sys.exit(f"{PROJECT} is in Steam's Skyrim folder, and the game can't be copied into itself. Close this window, move the folder, for "
+                     "example to C:\\Games\\SkyrimCoop, and start the SkyrimCoop-Setup.cmd that is in it.")
+        sys.exit(f"The game can't be copied from {game} to {STOCK}, because one is inside the other. Please tell the makers.")
     extra = only_too_much()
     if extra:
         for rel in extra:
@@ -782,7 +802,6 @@ def cmd_stock_game(a) -> int:
     if dep_bad:
         print(depot_instructions())
         return 2
-    game = skyrim_dir(steam_dir())
     if not game:
         sys.exit("Skyrim Special Edition is not installed in Steam")
     bad = [k for k, n in DATA_1_7_104.items() if (game / k).stat().st_size != n]
@@ -948,15 +967,24 @@ def look_around(src: Path, miss: list[dict], since: float, read: dict) -> tuple[
     return arriving, wrong, held
 
 
+def load_seen(p: Path) -> dict:
+    """What was read already. It only saves time, so a file that is empty or broken (the PC was switched off) counts as none."""
+    try:
+        seen = load_json(p, {})
+        return seen if all(isinstance(v, list) for v in seen.values()) else {}
+    except (ValueError, AttributeError):
+        return {}
+
+
 def cmd_adopt(a) -> int:
     src = Path(a.src) if a.src else downloads_folder()
     want = {}
-    for x in lock_entries(include_optional=True):
+    for x in lock_entries(getattr(a, "all", False)):   # the files of switched off mods stay in the person's folder
         want.setdefault(x["size"], []).append(x)
     DL.mkdir(parents=True, exist_ok=True)
     drop_broken_copies()
     seen_file = WORK / "downloads-seen.json"   # a file that isn't the one it looks like is read once, not every time
-    seen = load_json(seen_file, {})
+    seen = load_seen(seen_file)
     placed, full, still, held = [], False, {}, set()
     for p in sorted(src.iterdir()) if src.exists() else []:
         x = None
@@ -993,7 +1021,7 @@ def cmd_adopt(a) -> int:
         placed.append(x["archive"])
         if not getattr(a, "json", False):
             print(f"adopted {x['archive']}")
-    if still != load_json(seen_file, {}):
+    if still != load_seen(seen_file):
         WORK.mkdir(exist_ok=True)
         seen_file.write_text(json.dumps(still), encoding="utf-8")
     miss = missing_downloads()
@@ -1434,6 +1462,7 @@ def main(argv=None) -> int:
         g.add_argument("--link", action="store_true", help="hard-link instead of move (same drive only)")
         if name == "adopt":
             s.add_argument("--json", action="store_true", help="one JSON object: placed, missing, arriving, wrong")
+            s.add_argument("--all", action="store_true", help="take the files of optional (disabled) mods too")
             s.add_argument("--since", type=float, help="report other versions only if they came after this time (seconds since 1970)")
         s.set_defaults(fn=fn)
     s = sub.add_parser("own-files"); s.set_defaults(fn=cmd_own_files)

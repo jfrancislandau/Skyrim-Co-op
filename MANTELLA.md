@@ -62,7 +62,7 @@ closes at once, the relay is already running, or port 10579 is taken.
 It needs an NVIDIA graphics card with 16 GB and a one-time setup: the button **Set up AI
 voices** in the Skyrim Co-op window does it. By hand it is Ollama, then
 ```powershell
-python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, writes Mantella's config.ini
+python -I tools\mantella_mirror.py setup-host --pull    # downloads the model, then writes Mantella's config.ini
 python -I tools\mantella_mirror.py check --reply        # must end with "all good" and "100% on the GPU"
 ```
 From then on the player at that PC can talk to NPCs too, whoever hosts. Both PCs need this version
@@ -169,7 +169,12 @@ yourself stays.
 `data\Skyrim\character_overrides\coop_helgen.json`. The next **Play** leaves it that way and gives
 the model the memory size that this file asks for (8K before December 2026). If a later update changes
 a prompt, that prompt comes back. `setup-host` brings all of the project's values back.
-`config.ini.before-coop` is the file from before the first `setup-host`, if there was one.
+
+**If you use Mantella in another Skyrim on this PC too:** both use this one `config.ini`. `setup-host`
+replaces its settings once the language model is there, and keeps the file from before as
+`config.ini.before-coop`. To get yours back, delete `config.ini`, give that file its name, and delete
+`data\Skyrim\character_overrides\coop_helgen.json`. Then the co-op's Mantella has your settings too, until
+you set up the voices again.
 
 | Setting | Value | Why |
 |---|---|---|

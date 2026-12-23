@@ -29,8 +29,11 @@ function Stop-Setup([string]$Text) {
 }
 
 function Test-Kit([string]$Dir) {
-    # The key is what this setup puts there first (step 2), so a folder where it was cut off there is a kit too.
-    return [bool]($Dir -and ('kit\kit-info.json', 'kit\update-pubkey.xml' | Where-Object { Test-Path -LiteralPath (Join-Path $Dir $_) }))
+    # The key is what this setup puts there first (step 2), so a folder where it was cut off there is a kit too. Not when there is
+    # an MO2 already: that is the person's own, and update.ps1 stopped an older setup file there.
+    if (-not $Dir) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Dir 'kit\kit-info.json')) { return $true }
+    return (Test-Path -LiteralPath (Join-Path $Dir 'kit\update-pubkey.xml')) -and -not (Test-Path -LiteralPath (Join-Path $Dir 'MO2'))
 }
 
 function Test-Started([string]$Dir) {
@@ -50,6 +53,24 @@ function Test-OtherThings([string]$Dir) {
     return $false
 }
 
+function Get-SkyrimTrouble([string]$Dir) {
+    <# What to say when this folder is in a folder of Skyrim, or has Steam's Skyrim in it; otherwise ''. The setup copies the game
+       into its own folder, and a copy into itself never ends. The first page looks again, at the place that Steam names
+       (friend.py game_in_the_way). #>
+    for ($d = $Dir; $d; $d = [IO.Path]::GetDirectoryName($d)) {
+        if ([IO.File]::Exists([IO.Path]::Combine($d, 'SkyrimSE.exe'))) {
+            return "This folder belongs to Skyrim. The setup makes a copy of the game, so please choose a folder outside it, for example $DefaultDir."
+        }
+    }
+    if (-not [IO.Directory]::Exists($Dir)) { return '' }
+    foreach ($lib in @($Dir) + [IO.Directory]::GetDirectories($Dir)) {   # an older setup file put the kit among other things
+        if ([IO.File]::Exists([IO.Path]::Combine($lib, 'steamapps\common\Skyrim Special Edition\SkyrimSE.exe'))) {
+            return "Steam's Skyrim is in this folder, and the setup needs a folder of its own. Please choose another one, for example $DefaultDir."
+        }
+    }
+    return ''
+}
+
 function Get-Place([string]$Text) {
     <# Where the setup goes for what was typed or picked. dir: that folder, or '' when it can't be used; say: a sentence about it.
        The kit never shares a folder: an update cleans up in it, and one day the person deletes it as a whole. So on a drive
@@ -65,6 +86,8 @@ function Get-Place([string]$Text) {
         if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
         $dir = $p
         while ($dir.Length -le 3 -or (Test-OtherThings $dir)) { $dir = [IO.Path]::Combine($dir, 'SkyrimCoop') }
+        $why = ''; if (-not (Test-Started $dir)) { $why = Get-SkyrimTrouble $dir }
+        if ($why) { return & $no $why }
     } catch { return & $no 'Windows can''t use this folder. Please choose another one.' }
     $say = ''; if ($dir -ne $p) { $say = "It gets a folder of its own there: $dir" }
     return @{ dir = $dir; say = $say }

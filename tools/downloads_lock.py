@@ -84,7 +84,7 @@ def lock() -> int:
     off = f" The other {len(entries) - len(need)} are marked *optional/off*: nobody needs them." if len(need) < len(entries) else ""
     lines = ["# Downloads for the co-op setup", "",
              f"{len(need)} archives, {sum(x['size'] for x in need) / 1e9:.1f} GB.{off} Download each into your browser's "
-             "Downloads folder (any order), then run `python -I tools/downloads_lock.py adopt`. Files over 500 MB: "
+             "Downloads folder (any order), then run `python -I tools/friend.py adopt`. Files over 500 MB: "
              "choose **Standard download** in the pop-up. Links to GitHub download without Nexus.", "",
              "| # | Mod | File | Size | Link |", "|---|---|---|---|---|"]
     for i, x in enumerate(sorted(entries, key=lambda x: (not x["enabled"], x["mod"] or "")), 1):

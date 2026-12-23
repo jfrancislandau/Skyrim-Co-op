@@ -195,7 +195,7 @@ def stand_in_pc(windows=(11, "x64"), language="english", version=friend.GAME_VER
         else:
             root.mkdir()
         write_lock(stand_in_list())
-        place = project or t
+        place = project or t / "SkyrimCoop"
         in_steam = lambda p: str(p).startswith(str(root))
         with swapped(friend, PROJECT=Path(place), DATA_1_7_104={"Data/Skyrim.esm": 7}, steam_dir=lambda: root if steam else None,
                      skyrim_dir=lambda s: folder if s and game else None, known_folder=lambda guid: t / "nowhere",
@@ -279,12 +279,68 @@ def test_places():
         assert not p["start"] and p["folder"]["stop"] and "C:\\Games\\SkyrimCoop" in p["folder"]["text"], where
     with stand_in_pc(), environment(OneDrive=r"D:\My cloud"):
         with swapped(friend, PROJECT=Path(r"D:\My cloud\Skyrim")):
-            assert friend.folder_check()[2]
+            assert friend.folder_check(None)[2]
         with swapped(friend, PROJECT=Path(r"D:\My cloud 2\Skyrim")):
-            assert friend.folder_check()[0] == "ok"
+            assert friend.folder_check(None)[0] == "ok"
         with swapped(friend, PROJECT=Path(r"C:\Users\x\Desktop\Skyrim"), known_folder=lambda g: Path(r"C:\Users\x\Desktop") if g.startswith("B4") else None):
-            state, text, stop = friend.folder_check()
+            state, text, stop = friend.folder_check(None)
             assert state == "info" and "on your Desktop" in text and not stop
+
+
+def test_not_in_the_game_folder():
+    """The game is copied into the install folder. From a folder into itself that would go on until the drive is full."""
+    with stand_in_pc() as t:
+        game = friend.skyrim_dir(friend.steam_dir())
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(t / "link"), str(game)], capture_output=True, check=True)
+        places = {game: "is in Steam's Skyrim folder", game / "SkyrimCoop": "is in Steam's Skyrim folder", Path(str(game / "Mods" / "x").upper()): "is in Steam's Skyrim folder",
+                  t / "link" / "SkyrimCoop": "is in Steam's Skyrim folder", t: "has Steam's Skyrim in it", t / "steam": "has Steam's Skyrim in it"}
+        for place, words in places.items():
+            with swapped(friend, PROJECT=place):
+                p = friend.first_page(False)
+                folder = next(c for c in p["checks"] if c["id"] == "folder")
+                assert not p["can_start"] and folder["stop"] and words in folder["text"] and "start SkyrimCoop-Setup.cmd again and choose" in folder["text"], (place, folder)
+        for place in (game.parent / "SkyrimCoop", game.parent / "Skyrim Special Edition 2", t / "SkyrimCoop"):      # next to it is fine
+            assert friend.game_in_the_way(place, game) is None and friend.game_in_the_way(place, None) is None, place
+        friend.MO2.mkdir()                                       # begun by an older version, and the setup file doesn't ask for the folder any more
+        for place, words in {game: "Please tell the makers.", game / "SkyrimCoop": "Then move the folder"}.items():
+            with swapped(friend, PROJECT=place):
+                assert words in friend.folder_check(game)[1]
+        with swapped(friend, PROJECT=t):
+            assert "Steam's Skyrim" not in friend.folder_check(game)[1]      # the copy works there: nobody is stopped who has begun
+        os.rmdir(t / "link")
+
+
+def test_no_copy_into_itself():
+    """The same once more right before the copy: the folder can have been moved, or Skyrim."""
+    with stand_in_pc() as t, environment(LOCALAPPDATA=str(t)):
+        game = friend.skyrim_dir(friend.steam_dir())
+        fill(t, {"kit/kit-info.json": 1})
+        (friend.KIT / "kit-info.json").write_text(json.dumps({"kit_id": "k", "host_fingerprint": "f", "root_files": [], "stock_game_files": {"SkyrimSE.exe": 5}}))
+        fill(friend.MO2, {"mine.txt": 1})
+
+        def copy(project: Path, stock: Path) -> tuple[str, int]:
+            copied = []
+            with swapped(friend, PROJECT=project, STOCK=stock, DEPOTS=[], robocopy=lambda *a: copied.append(a), check_stock_game=lambda: (True, "ok")):
+                try:
+                    return quiet(friend.cmd_stock_game, None)[1], len(copied)
+                except SystemExit as e:
+                    return str(e), len(copied)
+        inside = game / "SkyrimCoop"
+        text, copies = copy(inside, inside / "MO2" / "Stock Game")
+        assert copies == 0 and f"{inside} is in Steam's Skyrim folder" in text and "move the folder" in text and not inside.exists(), text
+        for project, stock in ((game, game / "MO2" / "Stock Game"), (t, t / "steam")):
+            text, copies = copy(project, stock)
+            assert copies == 0 and "one is inside the other. Please tell the makers." in text and (game / "SkyrimSE.exe").exists(), text
+        assert copy(t, friend.STOCK)[1] == copy(t / "SkyrimCoop", friend.STOCK)[1] == 1      # Skyrim elsewhere in the install folder is no trouble
+
+
+def test_the_reason_reaches_the_page():
+    """When friend.py stops, the window shows its last line and not only that it stopped."""
+    r = updater_functions("""[IO.File]::WriteAllText($FriendPy, "import sys`nprint('a line before')`nsys.exit('Move the folder.')`n")
+$script:Python = '%s'
+try { Require-Friend @('stock-game', '--x') } catch { "caught: $($_.Exception.Message)" }
+""" % sys.executable)
+    assert r.stdout.split("\n")[-2] == "caught: Move the folder. (tools\\friend.py stock-game, exit 1; more in the lines above)", r
 
 
 def test_space():
@@ -330,14 +386,22 @@ def test_a_folder_of_its_own():
     with pc() as t:
         fill(t, {"mine/tools/notes.txt": 1, "mo2/ModOrganizer.ini": 1, "kit/kit/kit-info.json": 1, "kit/holiday.jpg": 1, "cut off/kit/update-pubkey.xml": 1, "cut off/tools/update.ps1": 1,
                  "no download/.work/update/release.zip": 1, "games/Other Game/game.exe": 1, "games/SkyrimCoop/kit/kit-info.json": 1,
-                 "twice/x": 1, "twice/SkyrimCoop/a program of that name.exe": 1, "J\u00f6rg/x": 1})
+                 "twice/x": 1, "twice/SkyrimCoop/a program of that name.exe": 1, "J\u00f6rg/x": 1,
+                 "stopped/kit/update-pubkey.xml": 1, "stopped/MO2/ModOrganizer.ini": 1,       # update.ps1 stopped an older setup file there
+                 "skyrim/SkyrimSE.exe": 1, "skyrim/kit in it/kit/kit-info.json": 1, "skyrim/started/kit/kit-info.json": 1, "skyrim/started/MO2/x": 1,
+                 "library/steamapps/common/Skyrim Special Edition/SkyrimSE.exe": 1, "mixed/kit/kit-info.json": 1,
+                 "mixed/SteamLibrary/steamapps/common/Skyrim Special Edition/SkyrimSE.exe": 1, "steam/kit/kit-info.json": 1,
+                 "steam/steamapps/common/Skyrim Special Edition/SkyrimSE.exe": 1})
         (t / "empty").mkdir()
         cases = {f"{t}\\{a}": f"{t}\\{b}" for a, b in {
             "mine": "mine\\SkyrimCoop", "mo2": "mo2\\SkyrimCoop", "games": "games\\SkyrimCoop", "twice": "twice\\SkyrimCoop\\SkyrimCoop", "J\u00f6rg": "J\u00f6rg\\SkyrimCoop",
-            "empty": "empty", "not there yet": "not there yet", "kit": "kit", "cut off": "cut off", "no download": "no download"}.items()}
+            "empty": "empty", "not there yet": "not there yet", "kit": "kit", "cut off": "cut off", "no download": "no download", "stopped": "stopped\\SkyrimCoop",
+            "skyrim\\started": "skyrim\\started", "library": "library\\SkyrimCoop", "library\\steamapps\\common": "library\\steamapps\\common\\SkyrimCoop"}.items()}
         cases |= {f' "{t}\\mine\\" ': f"{t}\\mine\\SkyrimCoop", str(t / "empty").replace("\\", "/"): f"{t}\\empty", f"{t}\\empty\\": f"{t}\\empty"}
         no = {"": "for example C:\\Games", "x": "for example C:\\Games", "Games\\Sky": "for example C:\\Games", "D:Games": "for example C:\\Games", "\\\\server\\share\\x": "for example C:\\Games",
-              f"{gone}:\\Games": f"There is no drive {gone} on this PC.", f"{t}\\my [mods]": "[ ]", f"{t}\\what?": "[ ]", f"{t}\\a:b": "[ ]"}
+              f"{gone}:\\Games": f"There is no drive {gone} on this PC.", f"{t}\\my [mods]": "[ ]", f"{t}\\what?": "[ ]", f"{t}\\a:b": "[ ]",
+              **{f"{t}\\{a}": "This folder belongs to Skyrim." for a in ("skyrim", "skyrim\\SkyrimCoop", "skyrim\\a\\b", "skyrim\\kit in it", "library\\steamapps\\common\\Skyrim Special Edition")},
+              **{f"{t}\\{a}": "Steam's Skyrim is in this folder" for a in ("mixed", "steam")}}
         drive = t.drive
         asked = [*cases, *no, drive, drive + "\\", drive.lower() + "/"]
         (t / "asked.json").write_text(json.dumps(asked), encoding="utf-8")
@@ -468,6 +532,38 @@ def test_adopt_says_what_it_sees():
         assert adopt(src)["placed"] == [OLD_STYLE] and (friend.DL / OLD_STYLE).read_bytes() == SKYUI
         assert (src / "SkyUI-12604-5-2SE-1612042187.7z").exists() and (src / "notes.txt").exists()
         assert [w["archive"] for w in adopt(src)["wrong"]] == sorted([PLAIN, NEW_STYLE], key=lambda n: (src / n))   # SkyUI is here now
+
+
+def test_only_what_is_needed():
+    """The files of switched off mods stay where they are: the person has them for something else."""
+    off = b"another mod" * 70
+    with pc() as t, old_enough():
+        write_lock([*stand_in_list(), entry("Weapons-16788-2.7z", off, 16788, 9, enabled=False)])
+        src = t / "Downloads"
+        src.mkdir()
+        (src / OLD_STYLE).write_bytes(SKYUI)
+        (src / "Weapons-16788-2.7z").write_bytes(off)
+        r = adopt(src)
+        assert r["placed"] == [OLD_STYLE] and r["wrong"] == r["held"] == [] and [p.name for p in friend.DL.iterdir()] == [OLD_STYLE], r
+        assert (src / "Weapons-16788-2.7z").read_bytes() == off
+        assert "adopted Weapons" in quiet(friend.cmd_adopt, argparse.Namespace(src=str(src), copy=False, link=False, all=True))[1]      # as downloads --all lists it
+
+
+def test_a_broken_list_of_seen_files():
+    """It only saves time: when the PC was switched off while it was written, the next look starts a new one."""
+    for broken in (b"", b"\0" * 50, b'{"a.zip": [5, 1', b"[]", b"null", b'{"%s": 5}' % OLD_STYLE.encode(), b"\xff\xfe"):
+        with pc() as t, old_enough():
+            write_lock(stand_in_list())
+            src, seen = t / "Downloads", t / ".work" / "downloads-seen.json"
+            fill(src, {"other.zip": len(SMIM)})
+            (src / OLD_STYLE).write_bytes(SKYUI)
+            seen.parent.mkdir()
+            seen.write_bytes(broken)
+            assert adopt(src)["placed"] == [OLD_STYLE], broken
+            assert list(json.loads(seen.read_text())) == ["other.zip"], broken
+            (src / "other.zip").unlink()
+            adopt(src)
+            assert json.loads(seen.read_text()) == {}
 
 
 def test_young_files_wait():
@@ -828,6 +924,42 @@ def test_notes_once():
     assert r.stdout.split("\n")[:-1] == [f"<{want}>" for want in notes.values()], r
     code = (TOOLS / "update.ps1").read_text(encoding="ascii")
     assert re.findall(r".*\$rel\.notes.*", code) == ["    $news = Format-Notes ([string]$rel.notes)"]       # for the log, the window and the launcher
+
+
+def test_the_shortcut():
+    """Made once. Moved with the folder: it leads to the new place after the next run. Deleted: it stays deleted."""
+    code = (TOOLS / "update.ps1").read_text(encoding="ascii")
+    functions = "\n".join(re.search(rf"^function {n} \{{.*?^\}}", code, re.S | re.M).group(0) for n in ("Get-LauncherIcon", "Ensure-Shortcut"))
+    assert functions.count("[Environment]::GetFolderPath('Desktop')") == 1
+    with pc() as t:
+        for d in ("Desktop", "a new place"):
+            (t / d).mkdir()
+        fill(t, {"old [1]/tools/launcher.ps1": 1, "copy/tools/launcher.ps1": 1})
+        functions = functions.replace("[Environment]::GetFolderPath('Desktop')", f"'{t / 'Desktop'}'")
+        lnk = t / "Desktop" / "Skyrim Co-op.lnk"
+        got = powershell(functions + f"""
+function Say($Text, $Color) {{ $Text.Trim() }}
+function Save-State {{ }}
+$lnk = '{lnk}'
+$ws = New-Object -ComObject WScript.Shell
+function Look($Name) {{ $s = 'none'; if (Test-Path -LiteralPath $lnk) {{ $l = $ws.CreateShortcut($lnk); $s = $l.Arguments + '|' + $l.WorkingDirectory + '|' + $l.Description }}; "${{Name}}: $s" }}
+$script:State = @{{}}
+$Root = '{t / 'old [1]'}'; Ensure-Shortcut; Look 'made'
+$l = $ws.CreateShortcut($lnk); $l.Description = 'my own words'; $l.Save()
+Ensure-Shortcut; Look 'works'
+$Root = '{t / 'copy'}'; Ensure-Shortcut; Look 'two folders'
+Rename-Item -LiteralPath '{t / 'old [1]'}' 'gone'
+$Root = '{t / 'a new place'}'; Ensure-Shortcut; Look 'moved'
+$l = $ws.CreateShortcut($lnk); $l.Arguments = '/c something else'; $l.Save()
+Ensure-Shortcut; Look 'not ours'
+Remove-Item -LiteralPath $lnk
+Ensure-Shortcut; Look 'deleted'
+""")
+    args = lambda d: f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{t}\\{d}\\tools\\launcher.ps1"|{t}\\{d}'
+    words = "|Play, update and check the Skyrim co-op setup"
+    assert got == ["made the 'Skyrim Co-op' shortcut on your desktop", f"made: {args('old [1]')}{words}", f"works: {args('old [1]')}|my own words",
+                   f"two folders: {args('old [1]')}|my own words", "this folder was moved: corrected the 'Skyrim Co-op' shortcut on your desktop", f"moved: {args('a new place')}{words}",
+                   f"not ours: /c something else|{t}\\a new place{words}", "deleted: none"], "\n".join(got)
 
 
 def test_no_click_is_lost():

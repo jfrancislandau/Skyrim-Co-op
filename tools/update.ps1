@@ -59,6 +59,7 @@ $script:LogFile = $null
 $script:FailText = $null
 $script:Mutex = $null
 $script:OnFriendLine = $null
+$script:Said = ''
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $ProgressPreference = 'SilentlyContinue'   # Windows PowerShell's progress bar makes downloads 10x slower
@@ -389,11 +390,13 @@ function Ensure-Python {
 # friend.py arguments always go in as one array (friend 'install', '--previous', $dir): PowerShell would
 # read a bare --previous as one of its own parameters.
 function Invoke-Friend([string[]]$A) {
-    <# Run tools\friend.py, showing its output. Returns the exit code. #>
+    <# Run tools\friend.py, showing its output. Returns the exit code; the last line is in $script:Said. #>
     $ErrorActionPreference = 'Continue'
+    $script:Said = ''
     & $script:Python -I -u $FriendPy $A 2>&1 | ForEach-Object {
         $l = "$_"
         Say "   $l"
+        if ($l.Trim()) { $script:Said = $l.Trim() }
         if ($script:OnFriendLine) { & $script:OnFriendLine $l }
     }
     return $LASTEXITCODE
@@ -415,7 +418,7 @@ function Invoke-FriendJson([string[]]$A) {
 
 function Require-Friend([string[]]$A) {
     $code = Invoke-Friend $A
-    if ($code -ne 0) { throw "tools\friend.py $($A -join ' ') failed (exit $code); see the lines above" }
+    if ($code -ne 0) { throw "$($script:Said) (tools\friend.py $($A[0]), exit $code; more in the lines above)" }   # its last line says why
 }
 
 function Get-Status {
@@ -1082,11 +1085,18 @@ function Save-Place {
 }
 
 function Ensure-Shortcut {
-    if ($script:State.shortcut) { return }   # made once; if the person deletes it, it stays deleted
+    <# Made once: if the person deletes it, it stays deleted. If it is there but its launcher is gone, the install folder was
+       moved: then it is written again, for this folder. One that works, or leads to something else, stays as it is. #>
+    $what = 'made'
     try {
-        $desk = [Environment]::GetFolderPath('Desktop')
+        $file = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Skyrim Co-op.lnk'
+        if ($script:State.shortcut -and -not (Test-Path -LiteralPath $file)) { return }
         $ws = New-Object -ComObject WScript.Shell
-        $lnk = $ws.CreateShortcut((Join-Path $desk 'Skyrim Co-op.lnk'))
+        $lnk = $ws.CreateShortcut($file)
+        if ($script:State.shortcut) {
+            if ($lnk.Arguments -notmatch '-File "([^"]+\\tools\\launcher\.ps1)"' -or [IO.File]::Exists($Matches[1])) { return }
+            $what = 'this folder was moved: corrected'
+        }
         $lnk.TargetPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $Root 'tools\launcher.ps1')`""
         $lnk.WorkingDirectory = $Root
@@ -1096,7 +1106,7 @@ function Ensure-Shortcut {
         $lnk.Save()
         $script:State.shortcut = $true
         Save-State
-        Say "   made the 'Skyrim Co-op' shortcut on your desktop" 'Green'
+        Say "   $what the 'Skyrim Co-op' shortcut on your desktop" 'Green'
     } catch { Say "   could not make the desktop shortcut ($($_.Exception.Message)); use Launcher.cmd in $Root" 'Yellow' }
 }
 
@@ -1121,6 +1131,12 @@ try {
         Say "folder: $Root"
         Set-Stage 'release' 'current' 'Getting the latest release'
         Lock-Folder
+        # Nothing of the kit was ever installed here, so this MO2 is the person's own. A new setup file never comes to such a
+        # folder (setup.ps1 Get-Place); an older one does, and the steps below would take that Mod Organizer over.
+        if (-not $script:State.release -and -not $info -and (Test-Path -LiteralPath (Join-Path $Root 'MO2'))) {
+            Finish 1 ("There is a Mod Organizer of your own in $Root (the folder MO2), so nothing was installed. Your SkyrimCoop-Setup.cmd is " +
+                      'an older one. Please download the new one from the makers'' page and start it: it uses a folder of its own.')
+        }
         Step 'Getting the latest release'
     }
     try { $r = Get-Release }

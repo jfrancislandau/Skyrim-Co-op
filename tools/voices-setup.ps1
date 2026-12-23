@@ -11,7 +11,8 @@ The steps, each skipped when it is already done, so it can be stopped and starte
   ollama  Ollama, the program that runs the model: installed with winget for this Windows user, then started. Its settings
           are never changed. If it answers other devices on the network too (OLLAMA_HOST), the window says so
   sound   numpy for the Python that the launcher uses: the voice relay makes the quiet lines louder with it
-  model   mantella_mirror.py setup-host --pull: the 6.6 GB model and Mantella's settings
+  model   mantella_mirror.py setup-host --pull: the 6.6 GB model, and only when that is here Mantella's settings. Those are one
+          file for the whole PC: the window says so first when a Mantella outside this folder uses them, and the old file is kept
   test    mantella_mirror.py check --reply: everything there, and an answer that runs completely on the card. Only then is
           this PC one that runs the voices (.work\mantella_voices.json); until then Play works as it did before
   mic     the person looks at their microphone (Windows' default one)
@@ -52,6 +53,7 @@ $ProgramGb = 6          # Ollama's download (2 GB) and what it unpacks
 $ModelGb = 7
 $SpareGb = 2
 $Title = 'Set up AI voices'
+$OwnMantella = 'replaces the settings of the Mantella you already use. The old ones are kept as config.ini.before-coop in Documents\My Games\Mantella'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $Invariant = [Globalization.CultureInfo]::InvariantCulture
 
@@ -70,7 +72,7 @@ function Get-FolderKey([string]$Path) {
 if ($Unattended -or $CheckOnly) {
     # ============================================================== the work (no window)
     try { [Console]::OutputEncoding = $Utf8 } catch {}
-    # Events: check {items, download}, step {id, state, text}, progress {done, total}, note {text}, warn {text},
+    # Events: check {items, missing, mantella}, step {id, state, text}, progress {done, total}, note {text}, warn {text},
     # finish {code, kind, head, text, items, detail, link}
     $script:End = $null
     $script:Stopped = $false
@@ -400,8 +402,11 @@ if ($Unattended -or $CheckOnly) {
         $warn = Get-NetworkWarning
         if ($warn) { $items.Add(@{ state = 'warn'; text = $warn }) }
         $get = @(); if (-not $parts.ollama) { $get += 'ollama' }; if (-not $parts.model) { $get += 'model' }
-        Emit @{ t = 'check'; items = $items.ToArray(); missing = $get }
+        $own = $false   # does this person use Mantella outside the co-op?
+        if (-not $end) { try { $own = (Invoke-Program (Get-Python) ('-I -X utf8 "{0}" whose' -f $Mirror) -Seconds 30 -Quiet).lines -contains 'own' } catch {} }
+        Emit @{ t = 'check'; items = $items.ToArray(); missing = $get; mantella = $own }
         foreach ($i in $items) { Say "   $($i.text)" }
+        if ($own) { Say "   This $OwnMantella" }
         if ($end) { Stop-Run @end }
     }
 
@@ -755,10 +760,10 @@ $cards.intro = New-Card
 [void](Add-Label $cards.intro 20 44 468 56 ('You can start a talk with nearly every NPC and simply speak: they answer out loud, and both of you hear it, whoever hosts. ' +
     'Everything runs on this PC: it costs nothing, and what you say is not sent to anybody.') $small)
 [void](Add-Label $cards.intro 20 104 468 22 'What it does' $bold)
-$iWhat = Add-Label $cards.intro 20 126 468 56 '' $small
-[void](Add-Label $cards.intro 20 186 468 22 'This PC (it needs an NVIDIA graphics card with 16 GB of memory)' $bold)
+$iWhat = Add-Label $cards.intro 20 126 468 70 '' $small
+[void](Add-Label $cards.intro 20 198 468 22 'This PC (it needs an NVIDIA graphics card with 16 GB of memory)' $bold)
 $iRows = @()
-for ($i = 0; $i -lt 4; $i++) { $iRows += , @((Add-Label $cards.intro 20 (209 + 24 * $i) 22 22 '' $smallGlyph), (Add-Label $cards.intro 44 (210 + 24 * $i) 444 22 '' $small)) }
+for ($i = 0; $i -lt 4; $i++) { $iRows += , @((Add-Label $cards.intro 20 (221 + 24 * $i) 22 22 '' $smallGlyph), (Add-Label $cards.intro 44 (222 + 24 * $i) 444 22 '' $small)) }
 $iStart = Add-Button $cards.intro 20 348 220 42 $Title
 $iStart.Font = $bold
 $iClose = Add-Button $cards.intro 252 348 120 42 'Not now'
@@ -840,11 +845,11 @@ function Open-Page([string]$Url) {
     try { Start-Process $Url } catch { [void][System.Windows.Forms.MessageBox]::Show($form, "Could not open $Url", $Title) }
 }
 # The box of the step list shows what a run came to: every step before this one is done
-function Show-What([string[]]$Missing) {
+function Show-What([string[]]$Missing, [bool]$Own = $false) {
     $l = @()
     if ($Missing -contains 'ollama') { $l += 'installs Ollama, the free program that runs the voices (about 2 GB)' } else { $l += 'uses the Ollama that is already on this PC' }
     if ($Missing -contains 'model') { $l += "downloads the voices' language model (6.6 GB)" } else { $l += "uses the language model that is already here: no big download" }
-    $l += "sets up Mantella, the mod behind the voices, for Windows' default microphone"
+    if ($Own) { $l += $OwnMantella } else { $l += "sets up Mantella, the mod behind the voices, for Windows' default microphone" }
     $iWhat.Text = ($l | ForEach-Object { [string][char]0x2022 + ' ' + $_ }) -join "`r`n"
 }
 function Show-Intro($Items) {
@@ -923,7 +928,7 @@ function Show-Finish($E) {
 
 function Invoke-Event($E) {
     switch ([string]$E.t) {
-        'check' { if ($ui.kind -eq 'check') { $ui.items = $E.items; Show-What @($E.missing) } }
+        'check' { if ($ui.kind -eq 'check') { $ui.items = $E.items; Show-What @($E.missing) ([bool]$E.mantella) } }
         'step' {
             $ui.step = [string]$E.id
             Set-StepState $ui.step ([string]$E.state)
@@ -1068,6 +1073,7 @@ if ($Snapshot) {
     $before = @('pc', 'ollama', 'sound') | ForEach-Object { @{ t = 'step'; id = $_; state = 'done' } }
     Show-Intro @(@{ state = 'look'; text = 'Looking at your graphics card and disk ...' }); Show-What @('ollama', 'model'); Save-Shot 'intro-looking'
     Show-Sample 'check' 'intro' @(@{ t = 'check'; items = @($card, $disk); missing = @('ollama', 'model') }, $can)
+    Show-Sample 'check' 'intro-mantella' @(@{ t = 'check'; items = @($card, $disk); missing = @('ollama', 'model'); mantella = $true }, $can)
     Show-Sample 'check' 'intro-network' @(@{ t = 'check'; items = @($card, $disk, @{ state = 'warn'; text = $net }); missing = @('model') }, $can)
     Show-Sample 'run' 'work-model' ($before + @(@{ t = 'warn'; text = $net }, @{ t = 'step'; id = 'model'; state = 'current'; text = 'Getting the language model that thinks up what the NPCs say (6.6 GB).' },
         @{ t = 'progress'; done = 2.7e9; total = 6.6e9 }))

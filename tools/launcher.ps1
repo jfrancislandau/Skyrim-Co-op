@@ -596,7 +596,7 @@ function Complete-Update {
     }
     $msg = $null
     if ($code -eq 0 -and $quick) { $msg = 'An update window was already open: carry on there.' }
-    elseif ($code -eq 0 -and $ui.matches) { $msg = 'Update finished: both PCs have the same mods.' }
+    elseif ($code -eq 0 -and $ui.matches) { $msg = 'Update finished: this PC matches the release. The other player needs to click Update too.' }
     elseif ($code -eq 0) { $msg = 'The update window closed.' }
     elseif ($code -eq 1) { $msg = 'The update did not finish. Click Update to try again, or Send logs.' }
     elseif ($code -eq 2) { $msg = 'The update stopped before the end. Click Update to carry on where it stopped.' }
@@ -823,7 +823,9 @@ function Complete-HostJob {
         return
     }
     $sent = Read-Json $HostInvite
-    if ($r.address -and $sent -and $sent.address -and $sent.address -ne $r.address) {
+    # ZeroTier's address today, the router's in the invite: the router just didn't answer, so the old invite may well work
+    $unsure = $sent -and $r.router -eq 'zerotier' -and $sent.router -ne 'zerotier'
+    if ($r.address -and $sent -and $sent.address -and $sent.address -ne $r.address -and -not $unsure) {
         Open-Hosting
         $lblNote.Text = 'Your internet address is new, so the old invite no longer works. In Host this session, click Copy invite and send it. Then click Play here.'
         $ui.keepNote = $true
@@ -842,7 +844,7 @@ function Complete-HostJob {
 
 # Join friend: the invite their "Host this session" window copies, on one line:
 #   Skyrim Co-op invite  Address: 1.2.3.4:10578  Password: abcd-efgh-jkmn  Leader: the sender
-# The last part is only there when that PC never joined this one (friend-host.ps1, Get-Invite). follow: see Write-GamePick
+# The last part is only there when that PC knows that its player leads (friend-host.ps1, Get-Invite). follow: see Write-GamePick
 function Read-Invite([string]$Text) {
     if ("$Text" -notmatch 'Address:\s*([A-Za-z0-9.\-]+)(?::\d+)?\s+Password:\s*(\S+)') { return $null }
     $inv = @{ host = $Matches[1]; password = $Matches[2] }
