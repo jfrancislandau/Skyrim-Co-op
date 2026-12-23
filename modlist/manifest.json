@@ -3817,7 +3817,7 @@
       "size_gb": 0.0003,
       "game_version_support": "1.6.1170 only (fixed addresses, compared with the Address Library at build time); SKSE refuses it on any other version.",
       "names_verified": true,
-      "notes": "Keys are saved per character in the SKSE co-save. Log: Documents/My Games/Skyrim Special Edition/SKSE/SpellHotkeys.log."
+      "notes": "Keys are saved per character in the SKSE co-save. The window at the top right is drawn into the game's own HUD movie (SkyUI's hudmenu.swf); where each button sits in it is per player, in SpellHotkeys.ini next to the log. Log: Documents/My Games/Skyrim Special Edition/SKSE/SpellHotkeys.log."
     },
     {
       "id": "simple-timed-block",
