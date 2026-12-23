@@ -3364,6 +3364,14 @@
         }
       ],
       "runtime": ["Sound/Voice/Mantella.esp/MantellaVoice00/"],
+      "patches": [
+        {
+          "bytes": "SKSE/Plugins/MantellaSoftware/piper/piper.exe",
+          "find": "C7867801000002000000C7867C01000006000000",
+          "replace": "C7867801000004000000C7867C01000006000000",
+          "why": "Piper logs about 250 bytes per spoken line to stderr, a 4096-byte pipe that Mantella never reads, so every 16th line hung for 5 s until Mantella restarted Piper. This sets the default log level (spdlog global_log_level_) from info to err. After a Mantella update run tools/tests/test_piper_stall.py."
+        }
+      ],
       "post_install": "Both PCs install and enable it with UIExtensions and FonixData Lip Sync Fix (plugins and scripts must match). HOST ONLY runs the backend: MantellaLauncher.dll starts SKSE\\Plugins\\MantellaSoftware\\Mantella.exe with the game (it skips this if one is already running), and it reads Documents\\My Games\\Mantella\\config.ini. That file points at the local Ollama model mantella-qwen3.5-9b (reasoning_effort none, 8K context), Piper TTS and Moonshine STT. Fast Response Mode must stay OFF: it plays the first line from Mantella.exe instead of in-game, so Skyrim Together never sends that line to the partner. Before connecting, the host runs `python -I tools\\mantella_mirror.py host`, which pushes each generated voice line to the friend over TCP 10579. FRIEND: `python -I tools\\mantella_mirror.py join <host-ip>` hides Mantella.exe (renames it .mohidden, outside the fingerprint) and receives the voice files, so Skyrim Together's dialogue sync plays the real line. Only the leader starts Mantella conversations, and only with NPCs the leader's client owns. Test in the Solo profile first (crash reports with Fuz Ro D'oh). See MANTELLA.md."
     },
     {

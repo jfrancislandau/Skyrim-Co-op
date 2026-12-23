@@ -150,6 +150,13 @@ inside Mantella's voice folder.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.
+- **The NPC freezes for 5 seconds in the middle of a talk**, and Mantella's log says `Synthesis timed
+  out ... Restarting Piper`: fixed since 2026-12-23. Piper, the voice program, writes about 250 bytes of log per
+  spoken line into a pipe that Mantella never reads. After about 16 lines the pipe was full and Piper hung until Mantella
+  restarted it. Mantella's recipe in `modlist/install.json` now changes one byte in `piper.exe`, so that it logs
+  errors only. If the message comes back every 16 lines or so, run `python -I tools\skymod.py check`: it says so when the
+  patch is missing, and `build` puts it back. To undo it, remove the `patches` entry from the recipe and
+  run `build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
 - **"Failed to connect to localhost port 4999" in the game:** Mantella.exe isn't running
@@ -184,6 +191,10 @@ inside Mantella's voice folder.
   showed the friend gets the same louder file. A line the game already holds
   open stays as written on the host, and the friend still gets the louder
   copy. Not heard in game yet.
+- **Piper's freeze, tested without the game (2026-12-23):** the 198 lines of a real session, played through
+  `piper.exe` the way Mantella does. Before: a freeze every 16 lines (12 of 198, twice; the real session had
+  13). After: none in 792 lines, and nothing written to the pipe. Voices and lip files come out as before.
+  `python -I tools/tests/test_piper_stall.py` repeats a short version (about 40 s).
 - **Not tested yet, in a real two-player session:**
   1. that Skyrim Together's dialogue sync fires for Mantella's lines (it
      hooks the same `Actor::SpeakSound` that `Say()` uses, so it should);

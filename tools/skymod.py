@@ -93,9 +93,12 @@ def _only_patches_changed(old: str | None, want: str) -> list[dict] | None:
     return next((i[1] for i in o if is_patch(i)), [])
 
 
-def _restore_patched_files(mod_dir: Path, archives: list[dict], patches: list[dict], dl: Path) -> None:
+def _restore_patched_files(mod_dir: Path, archives: list[dict], old: list[dict], new: list[dict], dl: Path) -> None:
     """Put back the archive's own copy of every file a patch (old or new) touches; remove files it added."""
-    touched = {p.get("to") or p.get("edit") for p in patches} - {None}
+    touched = {p.get("to") or p.get("edit") or p.get("bytes") for p in old + new}
+    touched -= bld.undo_byte_patches(mod_dir, old, new)
+    if not touched:
+        return
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
         stage = Path(tmp) / "mod"
         stage.mkdir()
@@ -164,7 +167,7 @@ def cmd_build(a):
                 # Same archives, new patches: refresh just the files the patches touch. Deleting the folder
                 # would fail halfway while anything runs from it (STR leaves TPProcess.exe helpers behind).
                 print(f"  re-patching {name} (archives unchanged)")
-                _restore_patched_files(mod_dir, archives, old_patches + patches, dl)
+                _restore_patched_files(mod_dir, archives, old_patches, patches, dl)
             else:
                 print(f"  installing {name}")
                 if mod_dir.exists():
