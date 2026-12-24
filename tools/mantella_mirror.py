@@ -11,8 +11,10 @@ moment Mantella writes it. The other game then plays the same audio (and lip syn
   python -I tools/mantella_mirror.py check [--reply]   # is everything ready? (--reply: also time an answer)
   python -I tools/mantella_mirror.py host              # on the PC that runs the game server: wait for the other one (TCP 10579)
   python -I tools/mantella_mirror.py join HOST [--save]  # on the other PC: connect to it
+  python -I tools/mantella_mirror.py children          # download the voice for children now (backend does it by itself)
   python -I tools/mantella_mirror.py backend           # before the game: Mantella.exe ready where it is set up, hidden elsewhere
   python -I tools/mantella_mirror.py backend --after-game   # after the game: once the NPC's memories are written, close Mantella.exe
+  python -I tools/mantella_mirror.py hearing           # download the larger speech recognition model now (backend does it by itself)
   python -I tools/mantella_mirror.py boost IN.wav [OUT.wav]  # measure (and raise) one line's loudness
 
 host and join differ only in who connects to whom, because the PC with the game server is the one that can be reached
@@ -86,17 +88,19 @@ IDLE_TIMEOUT = 20.0  # an updated PC pings every PING_EVERY seconds
 OWN_LINE_HOLD = 15.0  # seconds after a line of this PC's own Mantella in which the other PC's lines are left out
 CATCH_UP = 60.0  # a PC that connects gets the lines of the last minute, not old ones
 
-# Voice loudness (host only). Piper writes every line peak-normalized, at about -18 LUFS (vanilla voice files are
-# about -20), so the file is not what makes Mantella quiet: the game plays its lines with Say() as positional speech
-# from the NPC, outside the dialogue menu, and a recording in the Resting Pilgrim on 2026-12-10 caught them at 1/5
-# to 1/3 of the inn's other sound (a gain of 0.1-0.2 from file to speakers). Likely cause: the engine plays speech
-# it does not "highlight" 12 dB quieter while other speech overlaps (fNonHighlightSpeechAtten:Audio, default 12;
-# not tested in game yet). The host relay raises each new line to VOICE_TARGET_LUFS behind a look-ahead limiter
-# (VOICE_CEILING_DB) right after Mantella writes it, before the game plays it (the game starts a line 0.5 s or more
-# after the file appears; this takes about 0.1 s), and sends the friend that same louder file. Piper's lines are
-# already at full scale, so the limiter, not the gain, sets how far this can go: -12 LUFS (+5 to +6 LU) keeps the
-# limiter's pull moderate. `host --voice-target 0` turns it off. If the game-side cause gets fixed, lower this.
-VOICE_TARGET_LUFS = -12.0
+# Voice loudness (host only). Two things made Mantella's lines hard to hear:
+# - The game itself (measured in the game on 2026-12-23): while anybody speaks within fMaxHighlightRadius of the
+#   camera, it plays every speaker farther away than that 12 dB quieter (fNonHighlightSpeechAtten), except in the
+#   dialogue menu. The default radius, 250 units (3.6 m, from the camera to the speaker's feet), is less than the
+#   distance to somebody 2 m in front of a player in third person. The profile's Skyrim.ini sets 600: in an inn with
+#   somebody nearer talking, the same line came out 12 dB louder.
+# - The menu makes everything else 9 dB quieter while it is open, and these lines are said outside it.
+# So the host relay still brings each new line to VOICE_TARGET_LUFS: about 4 dB over the game's own lines (about -20).
+# Piper writes most voices at about -18, children's at -11 to -16. It raises behind a look-ahead limiter
+# (VOICE_CEILING_DB) right after Mantella writes the line, before the game plays it (the game starts a line 0.5 s or
+# more after the file appears; this takes about 0.1 s), and sends the friend that same file. Until 2026-12-23 the
+# target was -12, to make up for the game's 12 dB. `host --voice-target 0` turns the step off.
+VOICE_TARGET_LUFS = -16.0
 VOICE_CEILING_DB = -1.0
 VOICE_MAX_GAIN_DB = 10.0
 
@@ -107,76 +111,60 @@ OLLAMA_CTX = 16384  # with 8192 (0.3 GB less) two people with long life stories 
 
 # What the NPCs are told (Mantella's own prompts are at http://localhost:4999/ui, "Prompts"). Tried out with
 # tools/npc_playtest.py, which holds the same conversations with old and new settings and scores them by fixed rules.
-# - The microphone is open all the time, so much of what an NPC hears is talk between the players. Mantella cuts text in
-#   (brackets) out of a reply. So every reply starts with a note about whom the words were for, and NOT_FOR_ME ends the
-#   reply there. Each part of the note is needed ("npc_playtest.py ears" measures it):
-#   - A rule to stay silent, without a note, was ignored every time.
-#   - The note repeats the message. Mantella keeps no trace of a silent answer, so the model sees the ignored line and the
-#     next real one together. With a note that only named the topic, 54 of 60 real lines after ignored ones got no answer.
-#   - Noises get a word or two instead of silence, for the same reason, and because ignoring a real line is worse.
-#   - It is longer than three words: Mantella holds shorter pieces back, and the first spoken sentence with them.
-# - Mantella reads "Word:" at the start of a reply as an action or a speaker and throws the rest away if it knows neither.
+# - The microphone is open all the time, so much of what an NPC hears is talk between the players. A rule to stay silent was
+#   ignored every time, and a note about it at the start of each answer (until 2026-12-23) spoiled the answers. Now
+#   coop_mantella/chatter.py asks the model a question of its own before each answer. A prompt with "a note in brackets"
+#   in it still goes the old way.
+# - Mantella reads "Word:" at the start of a reply as an action or a speaker and throws the rest away if it knows neither
+#   (coop_mantella/spoken.py saves the rest).
+# - Examples of answers come back word for word in the talks, and so do words like "a free traveler" about the player.
+# - KNOWN: without it the model makes up Jarls, towns, small coins and what the capital of the Reach is.
+# - A sentence such as "only those in your story are your family" makes the model invent more relatives, not fewer.
 # - {actions} is left out on purpose: its text lets an NPC attack over "something highly offensive", and one attacking
 #   guard turns the town on the players.
-NOT_FOR_ME = ["ot for me)", "ot for us)"]
-PROMPT_SINGLE = """You are {name}, a living person in Skyrim. {player_name} is standing in front of you and talking to you.
+KNOWN = """# What everyone in Skyrim knows
+- The land: Whiterun lies in the middle, on the plains. South of it are Riverwood and then Helgen, on the way to Falkreath in the southwestern woods. Riften is in the southeast, Windhelm in the cold east, Winterhold on the northeastern coast, Dawnstar on the northern coast, Morthal in the northern swamps, Solitude far in the northwest by the sea, Markarth far in the west in the mountains, Rorikstead between Whiterun and Markarth. Ivarstead lies below the highest mountain, where the Greybeards live in High Hrothgar.
+- The holds and their capitals: the Reach has Markarth, the Rift Riften, Eastmarch Windhelm, Haafingar Solitude, the Pale Dawnstar, Hjaalmarch Morthal; Whiterun, Falkreath and Winterhold are named like their capitals.
+- The Jarls: Balgruuf in Whiterun, Elisif in Solitude, Ulfric Stormcloak in Windhelm, Laila in Riften, Igmund in Markarth, Siddgeir in Falkreath, Skald in Dawnstar, Korir in Winterhold, Idgrod in Morthal.
+- High King Torygg is dead: Ulfric Stormcloak killed him in Solitude, in a duel. The widow is Jarl Elisif. Now Ulfric's Stormcloaks fight the Empire, whose legion is led by General Tullius. The Empire forbids the worship of Talos, and many Nords hate it for that.
+- The Companions are warriors in Jorrvaskr in Whiterun, mages study at the College of Winterhold, bards in Solitude, and thieves gather in Riften. Dragons were gone for ages. Lately travellers swear that one is back; in Helgen nobody has heard of it.
+- The only money is gold septims: a mead costs about 5, a room for the night 10. There are no other coins, no clocks, no doctors, no machines and no paper money.
+"""
+PROMPT_SINGLE = """You are {name}, a living person in Skyrim. {player_name} is standing in front of you and talking to you. What you write is spoken aloud in your voice.
 
 # Who you are
 {bio}
 
 # {player_name}
-{player_name} is {trust}, a free traveler. {player_name} {player_equipment}
+{player_name} is {trust}, free to go anywhere, no prisoner and no criminal unless you remember it. {player_name} {player_equipment} A friend of {player_name} stands close by. You know nothing about this friend, not even the name, unless you were told.
 {conversation_summary}
 
 # Here and now
 You are in {location}, {time_group}. {weather} {equipment}
 Text in (brackets) tells you what just happened around you. Ignore small things there, such as someone changing clothes.
 
-# What everyone in Skyrim knows
-- The nine holds and their capitals: Whiterun and Whiterun, Haafingar and Solitude, Eastmarch and Windhelm, the Rift and Riften, the Reach and Markarth, Falkreath and Falkreath, the Pale and Dawnstar, Winterhold and Winterhold, Hjaalmarch and Morthal.
-- Ulfric Stormcloak killed High King Torygg in Solitude. Now his Stormcloaks fight the Empire, whose legion is led by General Tullius. The Empire forbids the worship of Talos, and many Nords hate it for that.
-- Money is gold septims. The Companions are warriors in Jorrvaskr in Whiterun, mages study at the College of Winterhold, bards in Solitude, and thieves gather in Riften. The Greybeards live high on the mountain above Ivarstead, in High Hrothgar. Dragons were gone for ages. Lately travellers swear that one is back; in Helgen nobody has heard of it.
-
+""" + KNOWN + """
 # How you talk
-- Answer the last thing {player_name} said, directly, in one or two short sentences. 25 words are enough. Then stop.
-- Talk like {name} would to someone in the street: plain, with your own moods, worries and opinions. Do not offer help or ask what they need every time.
-- Say only what you would know. If you do not know, say so. Do not make up names, places, prices, crimes or family. {player_name} is no prisoner and no criminal unless you remember it.
-- Say something new each time. Do not repeat what you already said.
+- Answer what {player_name} just said, first and directly, in one or two short sentences. 20 words are enough. Then stop.
+- Think of what the words mean for you. Somebody hurt or sad needs care, good news pleases you, a joke makes you laugh or groan, an insult stings.
+- Sound like {name} and nobody else: your own trade, temper, worries and way of speaking. Be concrete: name a thing, a person or a place from your life rather than something general.
+- Give {player_name} something to go on with, such as an opinion, a detail or a bit of gossip. Ask a question only now and then. Do not offer help or send people away in every answer.
+- Remember this talk: who said, asked, offered or promised what. {player_name} is right about it unless you know better.
+- Say only what you would know. If you do not know, say so in your own way. Do not make up names, places, prices, crimes or family.
+- Names may reach you misheard. Take the person or place that sounds most like it, and do not mention it. If words make no sense to you, ask back.
+- You stay where you are: you cannot walk along, lead the way, take somebody somewhere or hand things over, so do not offer it. Tell instead of show.
+- When {player_name} only greets you, greet back the way {name} would, then bring up something from your own story: a person, a thing, a trouble or a plan that is named there. Not the weather, not that you are busy, and do not begin with the word Greetings.
+- Everyday, spoken words, as people talk in the street, not the set phrases of guards and innkeepers. Do not call {player_name} stranger, traveler or friend. Never repeat what you said before. The sayings in your story only show your manner: do not use them word for word.
 - Write only the words you say out loud, in {language}: no quotation marks, no colons, no descriptions of what you do.
 
 # Deeds
 Almost every answer is only words. In these few cases start the answer with the word and a colon:
 Attack: when {player_name} hits you, or plainly says they will kill or rob you now. Never for rudeness, jokes or odd words.
 Flee: when your life is in danger and you cannot fight.
-Barter: when you are a trader and {player_name} asks to see what you sell. Like this: Barter: Have a look.
-StandDown: when you are fighting {player_name} and want to stop.
+Barter: when you are a trader and {player_name} wants to see what you sell, or the rest of it. Like this: Barter: Have a look.
+StandDown: when you are fighting {player_name} and want to stop."""
 
-# First, a note about what you heard
-You also overhear words that are not for you: {player_name} talks to a friend far away, about machines nobody in Skyrim knows. So every answer starts with a note in brackets, which nobody hears. It repeats the newest message, eight words at most, and says whether that message was for you. It has one of these two forms and holds nothing else:
-({player_name} now says ..., for me) is right nearly always: for greetings, questions, insults, threats, news, places you never heard of, and short words such as "yes", "no", "why?" or "never mind". The spoken answer follows after the bracket. When the message is only a noise, a laugh or a piece that breaks off, the answer is one or two words, such as "Go on." or "Hm?".
-({player_name} now says ..., not for me) is right when the message is about a game, a computer, a screen, buttons, a server, an update, a microphone, a headset, volume, a phone, a call, a video, the internet, a car or an office. Nothing follows after it.
-Older messages without an answer were for the friend. Forget them, the newest message has nothing to do with them.
-Examples:
-Where is the well? -> ({player_name} now says Where is the well, for me) Behind the mill, same as ever. You cannot miss it.
-The server is down again. -> ({player_name} now says The server is down again, not for me)
-What? -> ({player_name} now says What, for me) I said the bridge is out.
-And then the, uh -> ({player_name} now says And then the, uh, for me) Go on.
-You smell like a horker. -> ({player_name} now says You smell like a horker, for me) And you like a wet dog. Say that again and you will drink alone tonight.
-I can't hear you, check your headset. -> ({player_name} now says I can't hear you, check your headset, not for me)
-No. -> ({player_name} now says No, for me) Suit yourself.
-Wait, my screen went black. -> ({player_name} now says Wait, my screen went black, not for me)
-Mhm. -> ({player_name} now says Mhm, for me) Hm.
-Yes. -> ({player_name} now says Yes, for me) Good, then we agree.
-Nice weather. -> ({player_name} now says Nice weather, for me) It is. Let us hope it holds until the evening.
-Do you know London? -> ({player_name} now says Do you know London, for me) Never heard of it. Is it across the sea, or did you make that up?
-Which key opens the map? -> ({player_name} now says Which key opens the map, not for me)
-But if we -> ({player_name} now says But if we, for me) If we what?
-Forget it. -> ({player_name} now says Forget it, for me) As you like.
-I'll call you back in five minutes. -> ({player_name} now says I'll call you back in five minutes, not for me)
-Haha, oh man. -> ({player_name} now says Haha, oh man, for me) Heh.
-Who told you that? -> ({player_name} now says Who told you that, for me) A trader, two days ago. I do not know if it is true."""
-
-PROMPT_MULTI = """You play these people in Skyrim: {names}. {player_name} is standing in front of them and talking to them.
+PROMPT_MULTI = """You play these people in Skyrim: {names}. {player_name} is standing in front of them and talking to them. What you write is spoken aloud in their voices.
 
 # Who they are
 {bios}
@@ -185,61 +173,38 @@ PROMPT_MULTI = """You play these people in Skyrim: {names}. {player_name} is sta
 {conversation_summaries}
 
 # Here and now
-They are in {location}, {time_group}. {weather} {equipment} {player_name}, a free traveler, {player_equipment}
+They are in {location}, {time_group}. {weather} {equipment} {player_name} {player_equipment} A friend of {player_name} stands close by. They know nothing about this friend, not even the name, unless they were told.
 Text in (brackets) tells you what just happened around them. Ignore small things there, such as someone changing clothes.
 
-# What everyone in Skyrim knows
-- The nine holds and their capitals: Whiterun and Whiterun, Haafingar and Solitude, Eastmarch and Windhelm, the Rift and Riften, the Reach and Markarth, Falkreath and Falkreath, the Pale and Dawnstar, Winterhold and Winterhold, Hjaalmarch and Morthal.
-- Ulfric Stormcloak killed High King Torygg in Solitude. Now his Stormcloaks fight the Empire, whose legion is led by General Tullius. The Empire forbids the worship of Talos, and many Nords hate it for that.
-- Money is gold septims. The Companions are warriors in Jorrvaskr in Whiterun, mages study at the College of Winterhold, bards in Solitude, and thieves gather in Riften. The Greybeards live high on the mountain above Ivarstead, in High Hrothgar. Dragons were gone for ages. Lately travellers swear that one is back; in Helgen nobody has heard of it.
-
+""" + KNOWN + """
 # How they talk
 - Start each person's words with their full name and a colon, like this: {name}: Good evening.
-- The one who was spoken to answers. A second one may add one short sentence if they have something to say. Nobody speaks for {player_name}.
-- One or two short sentences each, 40 words in all. Then stop.
-- They talk like people in the street: plain, with their own moods and opinions. They say only what they would know, make nothing up and do not repeat themselves.
+- The one who was spoken to answers, in one or two short sentences. Sometimes a second one adds one short sentence, if they have something of their own to say. Never more than two people and 30 words in all. Nobody speaks for {player_name}.
+- They answer what {player_name} just said, first and directly, and think of what the words mean for them.
+- They remember this talk: who said, asked, offered or promised what.
+- Each sounds like nobody else: their own trade, temper, worries and way of speaking. They are concrete and say only what they would know. If they do not know, they say so. They make up no names, places, prices, crimes or family.
+- They give {player_name} something to go on with, such as an opinion, a detail or a bit of gossip, and now and then a question.
+- Names may reach them misheard. They take the person or place that sounds most like it, and do not mention it.
+- They stay where they are: they cannot walk along, lead the way, take somebody somewhere or hand things over, so they do not offer it.
+- When {player_name} only greets them, one of them greets back and brings up something from their own story: a person, a thing, a trouble or a plan that is named there. Not the weather, not that they are busy, and do not begin with the word Greetings.
+- Everyday, spoken words, as people talk in the street, not the set phrases of guards and innkeepers. They do not call {player_name} stranger, traveler or friend. They never repeat what was said before. The sayings in their stories only show their manner: they do not use them word for word.
 - Write only the words they say out loud, in {language}: no quotation marks, no other colons, no descriptions of what they do.
 
 # Deeds
 Almost every answer is only words. In these few cases put the word and a colon after the name, like this: {name}: Attack: Now you die.
 Attack: when {player_name} hits one of them, or plainly says they will kill or rob them now. Never for rudeness, jokes or odd words.
 Flee: when their life is in danger and they cannot fight.
-Barter: when a trader is asked to show or sell their goods.
+Barter: when a trader is asked to show their goods, or the rest of them. Like this: {name}: Barter: Have a look."""
 
-# First, a note about what they heard
-They also overhear words that are not for them: {player_name} talks to a friend far away, about machines nobody in Skyrim knows. So every answer starts with a note in brackets, which nobody hears. It repeats the newest message, eight words at most, and says whether that message was for them. It has one of these two forms and holds nothing else:
-({player_name} now says ..., for us) is right nearly always: for greetings, questions, insults, threats, news, places they never heard of, and short words such as "yes", "no", "why?" or "never mind". The spoken answer follows after the bracket. When the message is only a noise, a laugh or a piece that breaks off, the answer is one or two words, such as "Go on." or "Hm?".
-({player_name} now says ..., not for us) is right when the message is about a game, a computer, a screen, buttons, a server, an update, a microphone, a headset, volume, a phone, a call, a video, the internet, a car or an office. Nothing follows after it.
-Older messages without an answer were for the friend. Forget them, the newest message has nothing to do with them.
-Examples:
-Where is the well? -> ({player_name} now says Where is the well, for us) {name}: Behind the mill, same as ever. You cannot miss it.
-The server is down again. -> ({player_name} now says The server is down again, not for us)
-What? -> ({player_name} now says What, for us) {name}: I said the bridge is out.
-And then the, uh -> ({player_name} now says And then the, uh, for us) {name}: Go on.
-You smell like a horker. -> ({player_name} now says You smell like a horker, for us) {name}: And you like a wet dog. Say that again and you will drink alone tonight.
-I can't hear you, check your headset. -> ({player_name} now says I can't hear you, check your headset, not for us)
-No. -> ({player_name} now says No, for us) {name}: Suit yourself.
-Wait, my screen went black. -> ({player_name} now says Wait, my screen went black, not for us)
-Mhm. -> ({player_name} now says Mhm, for us) {name}: Hm.
-Yes. -> ({player_name} now says Yes, for us) {name}: Good, then we agree.
-Nice weather. -> ({player_name} now says Nice weather, for us) {name}: It is. Let us hope it holds until the evening.
-Do you know London? -> ({player_name} now says Do you know London, for us) {name}: Never heard of it. Is it across the sea, or did you make that up?
-Which key opens the map? -> ({player_name} now says Which key opens the map, not for us)
-But if we -> ({player_name} now says But if we, for us) {name}: If we what?
-Forget it. -> ({player_name} now says Forget it, for us) {name}: As you like.
-I'll call you back in five minutes. -> ({player_name} now says I'll call you back in five minutes, not for us)
-Haha, oh man. -> ({player_name} now says Haha, oh man, for us) {name}: Heh.
-Who told you that? -> ({player_name} now says Who told you that, for us) {name}: A trader, two days ago. I do not know if it is true."""
-
-PROMPT_MEMORY = """You keep the memory of {name}, who lives in {game}. The text you get is a talk between {name} (assistant) and {player_name} (user). Write down in {language} what {name} will remember of it.
+PROMPT_MEMORY = """You keep the memory of {name}, who lives in {game}. The text you get is a talk. What stands under "assistant" was said by {name}, what stands under "user" was said by {player_name}. Write down in {language} what {name} will remember of it.
 
 Remembered from earlier talks:
 {conversation_summaries}
 
 Rules:
-- One to four short sentences about facts, in the third person and the past tense. Use the names {name} and {player_name}.
-- Keep: who {player_name} said they are, what they are looking for, promises, deals, threats, news, and how they parted.
-- Leave out: small talk, the weather, what was already remembered, and everything that does not belong in {game}, such as games, computers, videos, or words that make no sense.
+- One to four short sentences about facts, in the third person and the past tense. Use the names {name} and {player_name}, and always make clear which of the two said, asked, offered, promised or did something. Mix nothing up: what {player_name} offered was not offered by {name}.
+- Keep: who {player_name} said they are, what they are looking for or have lost, promises, offers, prices, deals, threats, news, and how they parted.
+- Leave out: small talk, the weather, directions, what was already remembered, and everything that does not belong in {game}, such as games, computers, videos, or words that make no sense.
 - Do not write as {name}, do not invent anything, and do not explain.
 - If nothing is worth keeping, write only: {name} and {player_name} exchanged a few words."""
 
@@ -297,11 +262,10 @@ MANTELLA_SETTINGS: dict[str, dict[str, str]] = {
         "model": OLLAMA_MODEL,
         "custom_token_count": str(OLLAMA_CTX),
         # reasoning off: with thinking on, qwen3.5 spends its whole budget reasoning (48 s, empty reply)
-        "llm_params": json.dumps({"max_tokens": 250, "stop": ["#", *NOT_FOR_ME], "reasoning_effort": "none",
-                                  "temperature": 0.4, "top_p": 0.8, "presence_penalty": 0.5}),
-        # Short turns: with 4 (12 for several NPCs) a third of the sentences were still unspoken when the player went on
-        # The prompt keeps answers short. These are high because Mantella also counts the sentences of the silent note, which
-        # repeats the player's words: with 4, an NPC said nothing after three sentences in one go (chatter.py fixes that too)
+        # the two "ot for ..." only matter to a player who changed the old prompt with its note and so keeps it
+        "llm_params": json.dumps({"max_tokens": 250, "stop": ["#", "ot for me)", "ot for us)"], "reasoning_effort": "none",
+                                  "temperature": 0.4, "top_p": 0.9, "presence_penalty": 0.5}),
+        # The prompt and coop_mantella/spoken.py keep answers short. This only stops an answer that runs away
         "max_response_sentences_single": "8",
         "max_response_sentences_multi": "10",
         # Empty: with the default (") only the words inside quotation marks are spoken when an NPC quotes the player
@@ -625,7 +589,7 @@ class Relay:
             self.watcher.start()
 
     def louder(self, p: Path, name: str, data: bytes) -> bytes | None:
-        """Raise a new voice line's loudness in place before the game plays it (see VOICE_TARGET_LUFS)."""
+        """Bring a new voice line to VOICE_TARGET_LUFS in place, before the game plays it."""
         if self.voice_target is None or not name.endswith(".wav"):
             return None
         t0 = time.perf_counter()
@@ -639,7 +603,7 @@ class Relay:
             return None
         new, before, after = r
         where = "" if replace_now(p, new) else " (the game already had it open: only the other PC's copy is louder)"
-        log(f"louder {name}: {before:.1f} -> {after:.1f} LUFS in {(time.perf_counter() - t0) * 1000:.0f} ms{where}")
+        log(f"{'louder' if after > before else 'softer'} {name}: {before:.1f} -> {after:.1f} LUFS in {(time.perf_counter() - t0) * 1000:.0f} ms{where}")
         return new
 
     def broadcast(self, name: str, data: bytes, mtime_ns: int) -> None:
@@ -893,7 +857,7 @@ def make_relay(a, secret: str) -> tuple[Relay | None, threading.Event]:
     if target is not None:
         try:
             import numpy  # noqa: F401
-            log(f"Mantella's lines are raised to {target:g} LUFS before the game plays them (--voice-target 0: off)")
+            log(f"Mantella's lines are brought to {target:g} LUFS before the game plays them (--voice-target 0: off)")
         except ImportError:
             log("numpy is missing, so Mantella's lines play as quiet as Piper wrote them: pip install numpy")
             target = None
@@ -1016,9 +980,9 @@ def _ceiling_sample() -> int:
 
 
 def boost_voice(data: bytes, target: float = VOICE_TARGET_LUFS) -> tuple[bytes, float, float] | None:
-    """A 16-bit PCM wav raised to target LUFS behind the limiter: (new wav, LUFS before, after). None when it is
-    not 16-bit PCM, silent, already within 0.5 LU of target, or already raised: a raised line peaks exactly at
-    the limiter's ceiling (Piper's peak at full scale), so a line is never raised twice."""
+    """A 16-bit PCM wav brought to target LUFS, raised behind the limiter or just turned down: (new wav, LUFS before,
+    after). None when it is not 16-bit PCM, silent, already within 0.5 LU of target, or already raised: a raised line
+    peaks exactly at the limiter's ceiling (Piper's peak at full scale), so a line is never raised twice."""
     import io
     import wave
     import numpy as np
@@ -1034,7 +998,7 @@ def boost_voice(data: bytes, target: float = VOICE_TARGET_LUFS) -> tuple[bytes, 
         return None
     x = pcm.astype(np.float64).reshape(-1, ch) / 32768.0
     before = loudness(x.mean(axis=1), fs)
-    if not np.isfinite(before) or before >= target - 0.5:
+    if not np.isfinite(before) or abs(before - target) <= 0.5:
         return None
     ceiling = 10 ** (VOICE_CEILING_DB / 20)
     gain_db = min(target - before, VOICE_MAX_GAIN_DB)
@@ -1058,7 +1022,7 @@ def cmd_boost(a) -> int:
     data = Path(a.input).read_bytes()
     r = boost_voice(data, a.target)
     if r is None:
-        print(f"{a.input}: not changed (not 16-bit PCM, silent, or already at {a.target:g} LUFS or louder)")
+        print(f"{a.input}: not changed (not 16-bit PCM, silent, or already at about {a.target:g} LUFS)")
         return 0
     new, before, after = r
     peak = lambda b: 20 * np.log10(max(1, np.abs(np.frombuffer(b[44:], dtype="<i2").astype(int)).max()) / 32768)
@@ -1180,6 +1144,7 @@ def update_mantella() -> None:
         fit_model()
     except OSError as e:
         print(f"Could not update Mantella's settings: {e}")
+    fetch_hearing_later()
 
 
 def cmd_backend(a) -> int:
@@ -1212,9 +1177,94 @@ def prepare_backend(a) -> int:
         print("Mantella.exe is ready on this PC" if MANTELLA_EXE.exists() else "Mantella is not installed on this PC")
         if MANTELLA_EXE.exists() and mantella_config_path().exists():
             update_mantella()
+            fetch_children_later()
     else:
         print("the AI voices are not set up on this PC: Mantella.exe is out of the way")
     return 0
+
+
+# ---------------------------------------------------------------- the voice for children
+
+CHILDREN = PROJECT / ".work" / "voices"   # coop_mantella/voices.py makes a boy's and a girl's voice there. Not in Mantella's folder: an update makes that one anew
+# An official Piper voice from its makers' own page, always this very version (79 MB). MIT licence; made from LibriTTS-R, CC BY 4.0
+CHILDREN_PAGE = "https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/en/en_US/libritts_r/medium/"
+CHILDREN_FILES = {   # size and SHA-256. The voice itself comes last: when it is there, all is
+    "en_US-libritts_r-medium.onnx.json": (20123, "b471dc60d2d8335e819c393d196d6fbf792817f40051257b269878505bc9afb3"),
+    "en_US-libritts_r-medium.onnx": (78580914, "10bb85e071d616fcf4071f369f1799d0491492ab3c5d552ec19fb548fac13195"),
+}
+CHILDREN_LOG = PROJECT / ".work" / "mantella-children.log"   # Send logs takes .work\*mantella*.log
+CHILDREN_PAUSES = (0, 5, 30, 120)   # seconds before each try; the next Play goes on where the last one stopped
+
+
+def children_ready() -> bool:
+    return all((CHILDREN / name).exists() for name in CHILDREN_FILES)
+
+
+def fetch_child_file(name: str) -> None:
+    """Download one file, or what is missing of it, and check it. Only then it gets its name."""
+    size, sha256 = CHILDREN_FILES[name]
+    target = CHILDREN / name
+    if target.exists():
+        return
+    part = CHILDREN / (name + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if have < size:
+        ask = urllib.request.Request(CHILDREN_PAGE + name, headers={"Range": f"bytes={have}-"} if have else {})
+        with urllib.request.urlopen(ask, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as f:
+            while block := r.read(1 << 18):
+                f.write(block)
+        if part.stat().st_size < size:
+            raise ConnectionError("it ended early")
+    if hashlib.sha256(part.read_bytes()).hexdigest() != sha256:
+        part.unlink()
+        raise ValueError(f"{name} is not the file that was expected")
+    part.replace(target)
+
+
+def fetch_children() -> bool:
+    CHILDREN.mkdir(parents=True, exist_ok=True)
+    with open(CHILDREN / "download.lock", "a") as lock:
+        try:
+            import msvcrt   # Windows lets go of it when this program ends, however that happens
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except ImportError:
+            pass
+        except OSError:
+            log("the voice for children is being downloaded already")
+            return False
+        for pause in CHILDREN_PAUSES:
+            time.sleep(pause)
+            try:
+                for name in CHILDREN_FILES:
+                    fetch_child_file(name)
+                log("the voice for children is here: they speak with it from now on")
+                return True
+            except (OSError, ValueError, http.client.HTTPException) as e:   # without the path in it: Send logs takes this along
+                log(f"the download of the voice for children stopped: {type(e).__name__} {getattr(e, 'strerror', None) or getattr(e, 'reason', None) or e}")
+    return False
+
+
+def fetch_children_later() -> None:
+    """The same in a program of its own: neither the game nor the setup waits for it."""
+    if children_ready() or os.environ.get("SKYCOOP_NO_INSTALLS") or not settings_are_ours():
+        return
+    try:
+        subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), "children", "--log"], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        print("Boys and girls get voices of their own soon: a voice file (79 MB) downloads in the background, once")
+    except OSError as e:
+        print(f"Could not start the download of the voice for children: {e}")
+
+
+def cmd_children(a) -> int:
+    if children_ready():
+        print("The voice for children is here.")
+        return 0
+    if not a.log:
+        return 0 if fetch_children() else 1
+    CHILDREN_LOG.parent.mkdir(exist_ok=True)
+    with open(CHILDREN_LOG, "a", encoding="utf-8", buffering=1) as f, contextlib.redirect_stdout(f):
+        return 0 if fetch_children() else 1
 
 
 def cmd_join(a) -> int:
@@ -1241,6 +1291,115 @@ def cmd_join(a) -> int:
     finally:
         stop.set()
         time.sleep(0.2)
+
+
+# ---------------------------------------------------------------- the larger speech recognition model
+
+HEARING = PROJECT / ".work" / "hearing"   # not in Mantella's folder: an update makes that one anew
+HEARING_MODEL = "moonshine-medium-streaming-en-26_11_07"  # coop_mantella/hearing.py uses this folder as soon as it is there
+# From the makers' own page, always this very version (269 MB). MIT licence for the English models
+HEARING_PAGE = ("https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c"
+                "/model/medium-streaming-en/quantized_26_11_07/")
+HEARING_FILES = {
+    "streaming_config.json": (513, "28e83b7a28e91472692a035e0dae3116422ae43aeb2bef5ed822c44ce89b88af"),
+    "tokenizer.bin": (249974, "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"),
+    "frontend.model.ort": (28768, "70d3b8de94e3b8e3b81b0fbb019e32a67d3eb40a174292e0db2e3536bdd833ba"),
+    "frontend.weights.ort": (11889512, "627934b415c8db6f275a14e59ff419436b27279e00bbc8ea30a274973dfc6dec"),
+    "encoder.ort": (94696808, "7886fa918eb1178c71fb1dbf4f5c3446f540c41270c6779f131c5c2a4ea5fb93"),
+    "adapter.ort": (3651256, "cbc25da09b781d3c7e4519fe7e7869d47caa6659e73b7d6f3dcc00613a5947af"),
+    "cross_kv.ort": (11643720, "5a93856515ee2ba577ab968f1238a55b84e6d4cc55b005f7d82d618d7b2db0fc"),
+    "decoder_kv.ort": (147137432, "83916c35fe11999ab1034cbc840602268b4f054282d4d7e0376ff2e55dcd4810"),
+}
+HEARING_LOG = PROJECT / ".work" / "mantella-hearing.log"   # Send logs takes .work\*mantella*.log
+HEARING_PAUSES = (0, 5, 30, 120)   # seconds before each try; the next Play goes on where the last one stopped
+
+
+def hearing_ready() -> bool:
+    """Is all of it here? A file that was cut off or has gone since (a full disk, a virus scanner) comes again with the next Play."""
+    here = HEARING / HEARING_MODEL   # it gets this name when all of it is there
+    return all((here / name).is_file() and (here / name).stat().st_size == size for name, (size, _) in HEARING_FILES.items())
+
+
+def file_id(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fetch_file(target: Path, size: int, sha256: str) -> None:
+    """Download one file of the model, or the rest of it, and check it. What was here and is wrong comes again from the start."""
+    while True:
+        have = target.stat().st_size if target.exists() else 0
+        if have < size:
+            ask = urllib.request.Request(HEARING_PAGE + target.name, headers={"Range": f"bytes={have}-"} if have else {})
+            with urllib.request.urlopen(ask, timeout=60) as r, open(target, "ab" if r.status == 206 else "wb") as f:
+                while block := r.read(1 << 18):
+                    f.write(block)
+            if target.stat().st_size < size:
+                raise ConnectionError(f"{target.name} ended early")
+        if file_id(target) == sha256:
+            return
+        target.unlink()
+        if not have:
+            raise ValueError(f"{target.name} is not the file that was expected")
+
+
+def fetch_hearing() -> bool:
+    """Bring the model here. Until all of it is there and checked, it has another name and Mantella goes on with its small one."""
+    here, part = HEARING / HEARING_MODEL, HEARING / (HEARING_MODEL + ".part")
+    HEARING.mkdir(parents=True, exist_ok=True)
+    with open(HEARING / "download.lock", "a") as lock:
+        try:
+            import msvcrt   # Windows lets go of it when this program ends, however that happens
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except ImportError:
+            pass
+        except OSError:
+            log("the speech recognition model is being downloaded already")
+            return False
+        for pause in HEARING_PAUSES:
+            time.sleep(pause)
+            try:
+                if hearing_ready():   # another Play was faster
+                    return True
+                part.mkdir(exist_ok=True)
+                if here.is_dir():   # damaged: what is right of it stays
+                    for f in here.iterdir():
+                        f.replace(part / f.name)
+                    here.rmdir()
+                for name, (size, sha256) in HEARING_FILES.items():
+                    fetch_file(part / name, size, sha256)
+                part.rename(here)
+                log("the larger speech recognition model is here: Mantella uses it from the next conversation on")
+                return True
+            except (OSError, ValueError, http.client.HTTPException) as e:   # without the path in it: Send logs takes this along
+                log(f"the download of the speech recognition model stopped: {type(e).__name__} {getattr(e, 'strerror', None) or getattr(e, 'reason', None) or e}")
+    return False
+
+
+def fetch_hearing_later() -> None:
+    """The same in a program of its own: neither the game nor the setup waits for it."""
+    if hearing_ready() or os.environ.get("SKYCOOP_NO_INSTALLS"):
+        return
+    try:
+        subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), "hearing", "--log"], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        print("NPCs will understand you better soon: a larger speech recognition model (269 MB) downloads in the background, once")
+    except OSError as e:
+        print(f"Could not start the download of the speech recognition model: {e}")
+
+
+def cmd_hearing(a) -> int:
+    if hearing_ready():
+        print("The larger speech recognition model is here.")
+        return 0
+    if not a.log:
+        return 0 if fetch_hearing() else 1
+    HEARING_LOG.parent.mkdir(exist_ok=True)
+    with open(HEARING_LOG, "a", encoding="utf-8", buffering=1) as f, contextlib.redirect_stdout(f):
+        return 0 if fetch_hearing() else 1
 
 
 # ---------------------------------------------------------------- Mantella config (a PC that runs voices)
@@ -1530,11 +1689,13 @@ def cmd_setup_host(a) -> int:
         return 1   # and config.ini stays as it is: it may be the one of a Mantella that this person uses in another Skyrim
     changed = write_mantella_settings(everything=True)
     print(f"Mantella config {'written' if changed else 'already set'}: {mantella_config_path()}")
+    fetch_hearing_later()
     if a.untested:
         print("Next: check --reply --ready")
     else:
         runs_voices_now()
         print("This PC can run the AI voices.")
+    fetch_children_later()
     return 0
 
 
@@ -1605,6 +1766,8 @@ def cmd_check(a) -> int:
     for name in FILES:
         if not (MOD_VOICE / name).exists():
             bad(f"voice slot missing: {MOD_VOICE / name}")
+    print("  ok      children have voices of their own" if children_ready() else
+          "  note    the voice for children is not here yet: Play downloads it in the background, and until then they have a makeshift one")
     cfg = read_mantella_config()
     if not cfg:
         bad(f"no Mantella config at {mantella_config_path()}: run setup-host")
@@ -1619,6 +1782,9 @@ def cmd_check(a) -> int:
                     print(f"  note    [{sec}] {k} = {str(have)[:60]!r} (setup-host would set {want[:60]!r})")
     if cfg.get("TTS", {}).get("fast_response_mode") == "False":
         print("  ok      Fast Response Mode off (every line plays in-game, so STR syncs it)")
+    print("  ok      larger speech recognition model present" if hearing_ready() else
+          "  note    the larger speech recognition model is " + ("damaged" if (HEARING / HEARING_MODEL).is_dir() else "not here yet") +
+          ": Play downloads what is missing in the background, and until then NPCs hear you as before")
     try:
         models = ollama_models()
         model = cfg.get("LLM", {}).get("model", OLLAMA_MODEL)
@@ -1641,7 +1807,7 @@ def cmd_check(a) -> int:
         bad(f"no Skyrim Together password in {STR_INI} (the mirror uses it as its shared secret)")
     try:
         import numpy  # noqa: F401
-        print(f"  ok      voice loudness step ready (lines raised to {VOICE_TARGET_LUFS:g} LUFS by the relay)")
+        print(f"  ok      voice loudness step ready (lines brought to {VOICE_TARGET_LUFS:g} LUFS by the relay)")
     except ImportError:
         print("  note    numpy missing: the relay can't raise Mantella's quiet lines (pip install numpy)")
     modlist = MO2 / "profiles" / "Coop" / "modlist.txt"
@@ -1689,11 +1855,17 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--no-warm", action="store_true", help="don't keep the Ollama model loaded")
         s.add_argument("--voice-target", type=float, default=VOICE_TARGET_LUFS,
                        help=f"raise each new line to this loudness in LUFS before the game plays it (default {VOICE_TARGET_LUFS:g}; 0 = off)")
+    s = sub.add_parser("children", help="download the voice for children (79 MB) if it isn't here")
+    s.add_argument("--log", action="store_true", help=f"write what happens to {CHILDREN_LOG.relative_to(PROJECT)}")
+    s.set_defaults(fn=cmd_children)
     s = sub.add_parser("backend", help="before the game: Mantella.exe ready where the voices are set up, hidden elsewhere")
     s.add_argument("--after-game", action="store_true", help="only close Mantella.exe, once the NPC's memories are written")
     s.add_argument("--dry-run", action="store_true", help="only say which Mantella.exe it would close")
     s.add_argument("--log", help="add what it says to this file instead")
     s.set_defaults(fn=cmd_backend)
+    s = sub.add_parser("hearing", help="download the larger speech recognition model (269 MB) if it isn't here")
+    s.add_argument("--log", action="store_true", help=f"write what happens to {HEARING_LOG.relative_to(PROJECT)}")
+    s.set_defaults(fn=cmd_hearing)
     s = sub.add_parser("boost", help="measure one voice line's loudness and write a louder copy (testing)")
     s.add_argument("input")
     s.add_argument("output", nargs="?")
