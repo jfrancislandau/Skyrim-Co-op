@@ -152,7 +152,8 @@ the log says that the NPC may not remember that conversation.
 - **No attack over an insult.** An NPC attacks only when you hit it or plainly threaten its
   life. One guard who attacks turns the whole town on you.
 - NPCs know the nine holds, the war and where the Greybeards live, and say so when they
-  don't know something. They still get small things wrong, such as who is related to whom.
+  don't know something. They also know the people of their own town: who is related to whom, who works where and who drinks too much.
+  About people from elsewhere they still get small things wrong.
 - Before the dragon comes, people in **Helgen** don't know about it. Mantella's own life
   stories had them mourn the dead on your first morning.
 - Leaving works by walking away or with "goodbye". To each other, say "bye": "Okay, bye Sam, see you
@@ -231,12 +232,17 @@ Mantella.exe also gets some small fixes from the project (in `modlist\patches\ma
   into `.work\voices`) once, in the background. Until then they have a makeshift one.
 - `names.py`: Piper gets some names, such as Jarl, Ysgramor or Khajiit, in a spelling that sounds the way the
   game's actors say them. The subtitles keep the right one.
+- `neighbors.py`: the prompt gets the people of the NPC's town after the life story, with work and family. Mantella's life stories
+  leave out many of them, and the NPC then made something up. `neighbors.json` comes from the game's own files, corrected where
+  they are wrong, and has no secrets in it. An NPC's memories always come first: without enough room for both, the list
+  is cut to the closest thirty people, or stays out.
 
 Mantella's window says `Co-op fix on: ...` for each of them when it starts.
 
 ### Trying out a change
 
-Only on the makers' PC, and not in a release: `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
+Only on the makers' PC, and not in a release: `python -I tools\npc_neighbors.py --show Riverwood` lists what people in a town know about
+each other (without `--show` it writes `neighbors.json`), and `tools\npc_playtest.py` plays 24 typed conversations with NPCs (a guard, a merchant, a
 jarl, a child, two people at once, chatter, threats, a fight...) and scores every answer by
 the same rules, so two settings can be compared:
 ```powershell
@@ -308,6 +314,10 @@ inside Mantella's voice folder.
   the `mantella` recipe's `patches` in `modlist\install.json` and run `python -I tools\skymod.py build`.
 - **No NPC reply at all:** look at the Mantella.exe window on the PC of the
   player who talks, and run `python -I tools\mantella_mirror.py check`. Ollama must be running.
+- **"The AI voices weren't running. Starting them again, give them half a minute.":** Mantella.exe had crashed. The usual cause is
+  the sound card's own software (Nahimic), which now and then takes it down in its first two seconds. The game looks after
+  it when you load a save and after each conversation, and starts it again up to three times. If it then says "The AI voices don't start",
+  close the game and click **Play** again.
 - **"Failed to connect to localhost port 4999" in the game:** Mantella.exe isn't running
   on this PC. If the voices are set up here, close the game and click **Play** again: it
   brings back a `Mantella.exe` that was set aside (by hand:

@@ -1,5 +1,5 @@
 {
-  "coop_fingerprint": "8dfa564d9e02",
+  "coop_fingerprint": "afe539b7a807",
   "target": "1.6.1170.0",
   "parts": {
     "game_exe": "1c9636207b4613254b03d76c410540e10b539dc9",
@@ -359,15 +359,15 @@
     },
     "scripts": {
       "count": 328,
-      "sha1": "def2b0c3951a103a1f25435048160054762dd9af"
+      "sha1": "792b270a894f63b4d3f7953a163e5552e268e184"
     },
     "behaviors": {
       "count": 21,
       "sha1": "813aa048a0507bb1f1e6c34c459477bbebae1cda"
     },
     "skse_configs": {
-      "count": 220,
-      "sha1": "e01d8905ed84819ae0552e52f9ee7489e0af654a"
+      "count": 221,
+      "sha1": "bc3ef84b45d01d967372960b56ef44e119cfa6a2"
     },
     "spid_kid_bos": {
       "count": 5,

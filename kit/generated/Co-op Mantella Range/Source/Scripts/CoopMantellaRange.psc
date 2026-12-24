@@ -9,6 +9,7 @@ Scriptname CoopMantellaRange extends Quest
 ; - only some of a group are: those leave the conversation, the others go on
 ; You can start a conversation within the "Trigger Distance" of Mantella's own menu, and it lasts until half as far
 ; again, so a step back doesn't cut it off.
+; It also starts Mantella.exe again when that has crashed, see LookAfterMantella.
 ; The quest has no stages, so Skyrim Together never syncs it.
 
 MantellaConversation Property Conversation Auto
@@ -20,6 +21,10 @@ Actor[] waiting ; the people the spell has hit who aren't in a conversation yet,
 Int count ; how many they are
 Int busy ; above 0: a cast is being handled, and takes along whoever is hit meanwhile
 String saving ; Mantella's answer to "are you still saving the last conversation?": yes or no; error: it can't be reached
+Float seen ; the game's clock at the last update. It begins at 0 whenever the game is started
+Bool look ; see whether Mantella.exe runs: the game has just started, or a conversation is over
+Bool answered ; it has answered since the game was started
+Int starts ; how often it was started again since then
 
 Event OnInit()
 	RegisterForSingleUpdate(5.0)
@@ -32,6 +37,15 @@ Event OnUpdate()
 			count = 0 ; minutes have passed: the game has lost the script that handled the cast. The spell must work again
 		EndIf
 	EndIf
+	Float now = Utility.GetCurrentRealTime()
+	If now < seen
+		answered = False
+		starts = 0
+	EndIf
+	If now < seen || now > seen + 15.0 ; 15 seconds without an update: a save was loaded, perhaps in a new game
+		look = True
+	EndIf
+	seen = now
 	MantellaRepository settings = Conversation.repository
 	; 20 m is Mantella's default: across a whole inn. Any other value is the player's own choice.
 	If settings.radiantDistance == 20.0
@@ -39,9 +53,15 @@ Event OnUpdate()
 	EndIf
 	If Conversation.IsRunning()
 		CheckDistance(settings.radiantDistance * 1.5 * 71.021) ; meters to game units
+		look = True
 		RegisterForSingleUpdate(1.0)
 	Else
 		farAway = 0
+		If look && busy == 0
+			look = False
+			LookAfterMantella()
+			seen = Utility.GetCurrentRealTime()
+		EndIf
 		RegisterForSingleUpdate(3.0)
 	EndIf
 EndEvent
@@ -147,6 +167,7 @@ EndFunction
 Function Begin()
 	Actor[] people = waiting
 	count = 0 ; the next cast makes a new list
+	look = True ; if it fails, it may be over before the next update
 	Debug.Notification("Starting conversation...")
 	Conversation.StartConversation(people)
 EndFunction
@@ -180,6 +201,18 @@ EndFunction
 ; A conversation runs. Join it, but not if it is over and Mantella is still writing the NPC's memories: then wait.
 ; proximity.py in Mantella.exe answers; the quest itself looks the same in both cases.
 Function AskMantella()
+	AskWhetherSaving(30) ; Windows takes over two seconds to say that Mantella isn't running
+	StopListening()
+	If saving == "error"
+		count = 0 ; Mantella's own script shows the error and ends the conversation
+	ElseIf saving != "yes" && Conversation.IsRunning()
+		Join()
+	Else
+		WaitUntilSaved()
+	EndIf
+EndFunction
+
+Function AskWhetherSaving(Int limit)
 	saving = ""
 	RegisterForModEvent("SKSE_HTTP_OnHttpReplyReceived", "OnHttpReplyReceived")
 	RegisterForModEvent("SKSE_HTTP_OnHttpErrorReceived", "OnHttpErrorReceived")
@@ -188,19 +221,68 @@ Function AskMantella()
 	SKSE_HTTP.setString(question, "coop_question", "saving?")
 	SKSE_HTTP.sendLocalhostHttpRequest(question, Conversation.repository.HttpPort, "mantella")
 	Int tenths = 0
-	While saving == "" && tenths < 30 ; Windows takes over two seconds to say that Mantella isn't running
+	While saving == "" && tenths < limit
 		Utility.Wait(0.1)
 		tenths += 1
 	EndWhile
+EndFunction
+
+Function StopListening()
 	UnregisterForModEvent("SKSE_HTTP_OnHttpReplyReceived")
 	UnregisterForModEvent("SKSE_HTTP_OnHttpErrorReceived")
-	If saving == "error"
-		count = 0 ; Mantella's own script shows the error and ends the conversation
-	ElseIf saving != "yes" && Conversation.IsRunning()
-		Join()
-	Else
-		WaitUntilSaved()
+EndFunction
+
+; Mantella.exe starts with the game. Now and then it crashes in its first two seconds, inside a file that the sound card's
+; software (Nahimic) puts into every program, and all NPCs would stay silent until the game is started again. So: is it
+; there? Asked once after the game was started and after every conversation. If it can't be reached for a minute, start it
+; again. That takes a while, so then it gets two minutes, and a slow PC is never cut off for ever. If it has answered
+; before in this game, it has crashed since then, and a few seconds are enough.
+Function LookAfterMantella()
+	If !MiscUtil.FileExists("Data/SKSE/Plugins/MantellaSoftware/Mantella.exe")
+		Return ; the AI voices aren't set up on this PC: mantella_mirror.py has put it out of the way
 	EndIf
+	Int tries = 9
+	If answered
+		tries = 2
+	ElseIf starts > 0
+		tries = 18
+	EndIf
+	While tries > 0
+		tries -= 1
+		; Mantella's own script would show every "can't be reached" on the screen
+		Conversation.UnregisterForModEvent("SKSE_HTTP_OnHttpErrorReceived")
+		AskWhetherSaving(100)
+		Conversation.RegisterForModEvent("SKSE_HTTP_OnHttpErrorReceived", "OnHttpErrorReceived")
+		If saving != "error"
+			If saving != ""
+				answered = True
+				starts = 0
+			EndIf
+			If busy == 0
+				StopListening() ; else a cast is asking too, and stops it
+			EndIf
+			Return ; it is there, though perhaps too busy to answer
+		EndIf
+		If Conversation.IsRunning() ; begun meanwhile, and its own error may have been the one that nobody showed
+			AskWhetherSaving(100) ; Mantella's script hears this one: it says so and ends the conversation
+		EndIf
+		If busy == 0
+			StopListening()
+		EndIf
+		Utility.Wait(4.5)
+		If Conversation.IsRunning()
+			Return ; the next look is after this one
+		EndIf
+	EndWhile
+	If starts >= 3
+		Debug.Notification("The AI voices don't start. Close the game and press Play again.")
+		Return
+	EndIf
+	starts += 1
+	answered = False
+	look = True ; did it help?
+	Debug.Notification("The AI voices weren't running. Starting them again, give them half a minute.")
+	MantellaLauncher.LaunchMantellaExe()
 EndFunction
 
 Function Join()

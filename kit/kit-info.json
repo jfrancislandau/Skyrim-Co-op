@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261223-2235-8dfa564d9e02",
-  "host_fingerprint": "8dfa564d9e02",
-  "built": "2026-12-23T22:35:12",
-  "notes": "AI voices: NPCs understand you much better (a larger speech recognition model, 269 MB, downloads once in the background), and a short pause rarely cuts you off. Boys and girls have voices of their own (79 MB, once). NPCs are no longer almost silent when somebody else talks nearby. Names from Skyrim are spoken properly, ghosts can be talked to, and in talks with several NPCs the right one answers with the right voice. Words for your friend and a goodbye to your friend are left out better.",
+  "kit_id": "20261224-0758-afe539b7a807",
+  "host_fingerprint": "afe539b7a807",
+  "built": "2026-12-24T07:58:23",
+  "notes": "NPCs talk again: in the last update they could stay silent when the game had started the AI voices. If the AI voices crash, the game starts them again by itself. NPCs know who lives in their town, with work and family.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"

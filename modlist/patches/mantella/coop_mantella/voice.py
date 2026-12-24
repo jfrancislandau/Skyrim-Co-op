@@ -12,16 +12,23 @@ Mantella talks to Piper, the program that makes the voices, through three pipes 
   too, Mantella ends the talk with a message.
 """
 import contextlib
+import ctypes
 import logging
 import os
 import threading
 import time
 import wave
+from ctypes import wintypes
 
 from src.tts import piper
 
 LOADED = "Model loaded"   # what Mantella waits for after it asks for another voice
 WAIT = 2   # seconds. When there is sound in the file, all that Piper still has to do is to close it
+DELETE, SHARE_ALL, OPEN_EXISTING = 0x10000, 7, 3
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateFileW.argtypes = wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE
+kernel.CreateFileW.restype = wintypes.HANDLE
+kernel.CloseHandle.argtypes = wintypes.HANDLE,
 
 
 def drop(pipe) -> None:
@@ -54,6 +61,15 @@ def allowed(change, *files) -> bool:
             time.sleep(0.01)
 
 
+def open_to_rename(file) -> None:
+    """What Windows does first when a file is renamed: refused while a program has it open. Renaming it to its own name asks the
+    same, but the game starts Mantella inside Mod Organizer, which always answers that such a file exists already."""
+    handle = kernel.CreateFileW(str(file), DELETE, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel.CloseHandle(handle)
+
+
 def whole(file) -> bool:
     """Piper first writes how long the sound is. If it was stopped before the end, there is less in the file."""
     with wave.open(file) as w:
@@ -82,7 +98,7 @@ def apply() -> None:
             if voice:
                 self.change_voice(voice)
             speak(self, line, file, *options)
-            if allowed(os.rename, file, file) and whole(file):
+            if allowed(open_to_rename, file) and whole(file):
                 return
             logging.getLogger("Mantella").warning(f'Piper did not finish the sound file for "{line.strip()}". Restarting Piper...')
             voice, self._last_voice = self._last_voice, ""   # the new Piper has no voice yet: the next line, this or another, loads it
