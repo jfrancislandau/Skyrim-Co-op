@@ -12,8 +12,8 @@ the NPC's talk too. Now
 - a second goodbye, a few seconds after one that was taken for the friend's, always ends it. Speech recognition writes the
   names of Skyrim in many ways, and "Goodbye, Ellen" may have been "Goodbye, Eorlund"
 - a question after a goodbye to the friend ("Okay, bye Sam. What is there to eat?") goes on to the NPC without the goodbye
-"Goodbye" and the NPC's name always ends it: Mantella looks for that first. In doubt, and if the model says nothing useful
-or takes too long, it ends as before.
+"Goodbye" or "bye" and next to it the NPC's name, or a part of it, always ends it ("Good luck, Jon. Bye."). With the name farther away ("Bye Sam,
+I'm staying here with Hulda") the model is asked. In doubt, and if the model says nothing useful or takes too long, it ends as before.
 """
 import asyncio
 import contextlib
@@ -21,6 +21,7 @@ import logging
 import re
 import time
 
+from coop_mantella.chatter import called, named
 from src.conversation.conversation import Conversation
 from src.llm.client_base import ClientBase
 from src.llm.message_thread import message_thread
@@ -40,6 +41,7 @@ It is "other", for somebody else, only with a sign of that:
 - something of our time, such as a call, a chat, playing, logging off, a pizza, work or a weekend
 - a question whether somebody else is leaving or going to bed
 - a goodbye that is not said now but told of: somebody said it, says it, or did not say it, or is to be told it
+- {npc} is only talked about, as "she", "he" or by name: {player} stays with {npc}, still has to talk to {npc}, or likes {npc}
 Without such a sign it is "npc", also with thanks, good wishes, or a promise to come back. The names of Skyrim are often misspelled, so a strange name or word in the place of a name is {npc}. {player} says "goodbye" to people of Skyrim and only "bye" to friends, so "goodbye" to any name is "npc".
 Examples:
 I have to go. Goodbye. -> npc
@@ -61,6 +63,9 @@ Bye, Duffing. See you later. -> npc
 Thanks for the ride home, bye. -> other
 She said goodbye to me yesterday. -> other
 Enough for today, goodbye. -> npc
+I'll stay with {one} for a while. Bye! -> other
+{one}, I really have to go. Bye. -> npc
+Bye Kevin, I'm still talking to {one}. -> other
 Thanks for the game, bye. -> other"""
 
 log = logging.getLogger("Mantella")
@@ -75,10 +80,20 @@ def says_goodbye(said: str) -> bool:
     return bool(re.search(r"\bgood\W?bye?\b", said.lower())) and not TOLD & set(re.findall(r"\w+", said.lower()))
 
 
-def question_after(said: str, keywords: list[str]) -> str:
-    """What follows a goodbye, if it asks something: in "Okay, bye Sam. What is there to eat?" the second sentence."""
-    after = re.search(rf".*\b(?:{'|'.join(map(re.escape, keywords))})\b[^.!?]*[.!?]+\s*(.*\?.*)", said, re.I | re.S)
-    return after[1] if after else ""
+def question_after(said: str, keywords: list[str], names: list[str]) -> str:
+    """What follows a goodbye, if it asks something or calls the NPC: in "Okay, bye Sam. What is there to eat?" the second sentence."""
+    after = re.search(rf".*\b(?:{'|'.join(map(re.escape, keywords))})\b[^.!?]*[.!?]+\s*(.*)", said, re.I | re.S)
+    return after[1] if after and ("?" in after[1] or named(after[1], names)) else ""
+
+
+def with_name(said: str, keywords: list[str], names: list[str]) -> bool:
+    """Does the goodbye itself name the NPC ("Bye, Hulda", "Good luck, Jon. Bye")? "Bye Sam, I'm staying here with Hulda" doesn't."""
+    whole, words = called(names)
+    name, bye = f"(?:{'|'.join(whole + words) or '(?!)'})", f"(?:{'|'.join(map(re.escape, keywords))})"
+    after = rf"\b{bye}\b\W+(?:(?:{bye}|to you|now|then|for now|my|dear|old|mister|lady|captain|jarl)\W+){{0,3}}{name}\b"
+    spoken_to = r"(?:^|[,.!?;]\s*|\b(?:night|day|evening|luck|care|thanks|thank you|okay|ok|well|right|hey|dear|captain|jarl)\W+)"
+    before = rf"{spoken_to}{name}(?:\W+{name})?\W+(?:(?:and|so|well|then|now|okay|ok|good|night|{bye})\W+){{0,2}}{bye}\b"
+    return bool(re.search(after, said.lower()) or re.search(before, said.lower()))
 
 
 def apply() -> None:
@@ -90,6 +105,9 @@ def apply() -> None:
         if not is_goodbye(self, text):
             return False
         talk, keywords = self._Conversation__messages, self._Conversation__end_conversation_keywords   # the last message holds these words
+        names = [c.name for c in self.context.npcs_in_conversation.get_non_player_characters()]
+        if with_name(text, keywords, names):
+            return True
         before, now = next((m for m in talk[-2::-1] if isinstance(m, UserMessage)), None), time.monotonic()
         ignored = getattr(before, "not_for_npc", None)
         lately = ignored and now - ignored < FRIEND
@@ -105,10 +123,9 @@ def apply() -> None:
         if only_goodbye(text, keywords) or says_goodbye(text) and not lately:
             return True
         config, people = self.context.config, self.context.npcs_in_conversation
-        names = " and ".join(c.name for c in people.get_non_player_characters())
-        question = message_thread(config, QUESTION.format(player=people.get_player_character().name, npc=names))
+        question = message_thread(config, QUESTION.format(player=people.get_player_character().name, npc=" and ".join(names), one=names[0].split()[0]))
         question.add_message(UserMessage(config, text))
-        unclear[:] = talk[-1], question, question_after(text, keywords), self.output_manager.set_end_conversation_requested
+        unclear[:] = talk[-1], question, question_after(text, keywords, names), self.output_manager.set_end_conversation_requested
         return False
 
     def start_conversation(self):

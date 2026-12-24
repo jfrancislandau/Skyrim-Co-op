@@ -141,12 +141,14 @@ the log says that the NPC may not remember that conversation.
 
 ## What an NPC answers
 
-- **One or two short sentences**, about five seconds. Before December 2026 it was about
-  16 seconds, and 4 in 10 sentences were never heard, because you talked on.
+- **Two or three short sentences**, six to nine seconds. You can always talk over them.
 - **Nothing, when you talk to the other player about your world:** games, screens,
   Discord, phones, work. The NPC also forgets those words, so they don't turn up later.
-  Talk that could be from Skyrim ("my wife is calling me for dinner") still gets an answer.
-- **A word or two** ("Go on.") to an "uh" or half a sentence.
+  Words that fit into Skyrim too often still get an answer: "The house is so cold tonight", and more than half of what
+  you two say about the game itself ("Do you have any arrows left?").
+- **No answer, although you meant the NPC?** Say it once more, or begin with the NPC's name ("Hulda, ..."). The name always works.
+- **A follower** also answers "Wait for me here" and "Let's go to Morthal". Other NPCs take that for talk with your friend.
+- **Nothing, or a word or two**, to an "uh" or half a sentence.
 - **No attack over an insult.** An NPC attacks only when you hit it or plainly threaten its
   life. One guard who attacks turns the whole town on you.
 - NPCs know the nine holds, the war and where the Greybeards live, and say so when they
@@ -184,35 +186,51 @@ you set up the voices again.
 | Model | `mantella-qwen3.5-9b` | `qwen3.5:9b` with a 16K context: 6.1 GB VRAM (8K: 5.8 GB). With 8K, two people with long life stories lose their memories. With Ollama's default 256K context it took 14.6 GB |
 | `llm_params` | `reasoning_effort: none` | with "thinking" on, it took 48 s and returned nothing. Off: first word in 0.1 s |
 | | `temperature: 0.4`, `presence_penalty: 0.5` | the model's own values (1 and 1.5) make it wander off and invent more |
-| | `stop` | ends the answer when its first note says that the words were not for the NPC |
+| | `stop` | only matters if you have changed the project's prompt of before 2026-12-23 and so keep it: ends an answer whose first note says that the words were not for the NPC |
 | Prompts | the project's own | what an NPC is told: see the comments at `PROMPT_SINGLE` in `tools\mantella_mirror.py` |
-| Max sentences per reply | 8, and 10 in a group | only a limit for runaways: the prompt keeps answers short. Mantella also counts the hidden note, which repeats your words, so with 4 an NPC said nothing after you spoke three sentences in one go |
+| Max sentences per reply | 8, and 10 in a group | only a limit for runaways: the prompt and `spoken.py` keep answers short |
 | Speech indicators | empty | with Mantella's default, an NPC who quotes you says only the quoted words |
 | Character file | `coop_helgen.json` | Helgen's people before the dragon, in `Documents\My Games\Mantella\data\Skyrim\character_overrides` |
 | **Fast Response Mode** | **off** | **must stay off.** It plays the first line from Mantella.exe instead of in game, so the other player never hears it |
 | Lip sync | Enabled | a lip file for every line. *Lazy* saves 0.2 to 0.3 s, but makes none for the first sentence, which is half of a short answer |
-| TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model |
+| TTS / STT | Piper / Moonshine (CPU) | leaves the GPU to the game and the model. The larger Moonshine model (269 MB) downloads by itself at the first **Play** into `.work\hearing`; Mantella uses its small one until then |
 
 The Mantella web UI is at http://localhost:4999/ui while the game runs. You
 can change anything except Fast Response Mode. A `%` in a prompt is simply a `%` there (until
 December 2026 it stopped Mantella from starting again). `qwen3:14b` was measured on 2026-12-23
 and is not better: 88% of answers without a fault against 90 to 93%, with about twice
-the graphics memory, and it repeats itself more.
+the graphics memory, and it repeats itself more. The same day `gemma4:e4b`, `bonsai-2:9b`, `ministral-3:8b`,
+`granite4.2:8b` and `lfm2.5:8b` were tried with the same prompts, and `mantella-qwen3.5-9b` stayed the best.
 
 Mantella.exe also gets some small fixes from the project (in `modlist\patches\mantella\coop_mantella`), among them:
-- `chatter.py`: words that an NPC ignored are left out of the talk and of its memories. What
-  happened in the game meanwhile, such as a fight or nightfall, still reaches the NPC with your
-  next words. Only what is said aloud counts for the longest answer, and the model is asked again
-  when it gives its note but no answer.
+- `chatter.py`: before each answer the model is asked in one word whom your words are for, which takes 0.1
+  to 0.4 seconds. Talk with your friend gets no answer and is left out of the talk and of the NPC's
+  memories. In doubt the NPC answers. Your words are always for the NPC when you call the NPC by name or say "my
+  friend", and nearly always when you say the same again. What happened in the game meanwhile, such as a fight or nightfall, still
+  reaches the NPC with your next words. A prompt of your own that begins every answer with "a note in
+  brackets", as the project's did until 2026-12-23, still works the old way.
+- `spoken.py`: an NPC who says "Chain Lightning: stand back" is heard to the end. Before, Mantella threw such a sentence away.
+  So is a last sentence that trails off ("bad for one's health...").
+  An answer to you ends with the sentence that reaches 28 words (34 from several NPCs).
 - `answers.py`: when a line can't be made, the conversation ends with a message. Before, no NPC
   spoke until Mantella was started again.
-- `goodbye.py`: when there is more in a sentence than "bye", the model is asked first whom it is for.
-  That takes about 0.2 seconds, and 2 at most. The word "goodbye" ends the conversation without that
-  question, unless you spoke to each other within the last minute. In doubt it ends, and always when you
-  say goodbye again. After "Okay, bye Sam. What is there to eat?" the NPC answers the question. Other words
-  for the NPC in the same breath as a goodbye to a friend are lost.
+- `goodbye.py`: when there is more in a sentence than "bye", the model is asked first whom it is for. That
+  takes about 0.2 seconds, and 2 at most. The word "goodbye" ends the conversation without that question,
+  unless you spoke to each other within the last minute. In doubt it ends, and always when you say goodbye
+  again, or with the NPC's name next to it ("Good luck, Jon. Bye."). After "Okay, bye Sam. What is there to eat?" the
+  NPC answers the question. Other words for the NPC in the same breath as a goodbye to a friend are lost.
+- `hearing.py`: NPCs understand you with the larger speech recognition model, which is told the names of the people
+  and places around you, and a short pause in the middle of a sentence no longer cuts you off. For that it waits
+  0.55 to 1.2 seconds after your last word instead of 0.25, longest when a sentence sounds unfinished: answers come
+  about 0.3 seconds later than before. Friends who talk softly in the background don't hold it up. If the model
+  gets damaged, the next **Play** repairs it. With Whisper or another language on Mantella's page all of this is off.
 - `settings.py`: a `%` in `config.ini` no longer stops Mantella. It also starts again with a file that an
   older version broke.
+- `voices.py`: boys and girls have voices of their own, ghosts are clear voices with an echo, and everybody else
+  speaks with the voice of their type, or the most similar one. **Play** downloads the voice for children (79 MB,
+  into `.work\voices`) once, in the background. Until then they have a makeshift one.
+- `names.py`: Piper gets some names, such as Jarl, Ysgramor or Khajiit, in a spelling that sounds the way the
+  game's actors say them. The subtitles keep the right one.
 
 Mantella's window says `Co-op fix on: ...` for each of them when it starts.
 
@@ -230,6 +248,7 @@ python -I tools\npc_playtest.py ears                                # which word
 python -I tools\npc_playtest.py run other --quick --only fresh      # conversations that no prompt was tuned on
 python -I tools\npc_playtest.py run more --quick --only talkers       # players who say several sentences in one go
 python -I tools\npc_playtest.py run bye --quick --only goodbyes       # goodbyes to each other and to the NPC
+python -I tools\npc_playtest.py run new --quick --only trial          # 21 newer ones to try prompts on; held, last and end: 79 more to judge with
 ```
 The rules only find faults: no answer, chatter answered, an attack for no reason, out of role, too
 long. An NPC that ignores chatter and says "Aye." to everything else gets 65%. So read the talks too (`show`).
@@ -262,23 +281,18 @@ inside Mantella's voice folder.
 - **The NPC's lips move but there is no voice:** save, then load that
   save. Mantella's own Q&A says new voice files sometimes don't register on
   the first launch.
-- **AI NPC voices are quiet next to the other game sound:** on 2026-12-10 in
-  the Resting Pilgrim, Mantella's lines reached the speakers at a fifth to a
-  third of the inn's other sound. The files are not the cause: Piper writes
-  them at about -18 LUFS, and vanilla voice files are about -20. The game
-  plays them as positional speech outside the dialogue menu. It probably also
-  plays them 12 dB quieter whenever other speech overlaps (the engine's
-  `fNonHighlightSpeechAtten`, default 12; not tested in game yet). Since
-  2026-12-10 the host relay makes every new line louder before the game plays
-  it: -12 LUFS behind a limiter, about +5 LU. Piper's lines already peak at
-  full scale, so the limiter decides how far this can go. The other PC gets the
-  same louder file. The relay window logs `louder ...` for each line.
-  `host --voice-target 0` turns it off, and
-  `python -I tools\mantella_mirror.py boost <in.wav> <out.wav>` shows what it
-  does to one file. A relay that was already running keeps the old code:
-  **Play** restarts a relay older than
-  `mantella_mirror.py`. If voices are still hard to hear, turn Music and
-  Effects down in Settings > Audio.
+- **AI NPC voices are quiet next to the other game sound:** solved on 2026-12-23. While anybody speaks within
+  3.6 m of the camera, the game plays everybody farther away 12 dB quieter, except in its own dialogue menu.
+  In third person even an NPC 2 m in front of you is farther from the camera than that. The profile's `Skyrim.ini` now
+  has `[Audio] fMaxHighlightRadius=600.0` (8.6 m; it was 250). Measured in the Bannered Mare with somebody
+  nearer talking: before, the line was 3 dB under the rest of the inn, now it is 8 dB over it. Each PC
+  mixes its own sound, so both need the line; the release brings it. If the background talk gets too messy,
+  450 is a middle way.
+  The host relay also brings each new line to the same loudness before the game plays it: -16 LUFS, behind a limiter,
+  about 4 dB over the game's own voice files, because the menu's way of lowering all other sound isn't there for these
+  lines. The other PC gets the same file. The relay window logs `louder ...` or `softer ...` for each line. `host --voice-target 0`
+  turns it off, and `python -I tools\mantella_mirror.py boost <in.wav> <out.wav>` shows what it does to one file. A
+  relay that was already running keeps the old code: **Play** restarts a relay older than `mantella_mirror.py`.
 - **The first reply takes 15-30 s:** that is Ollama's first run after loading
   the model. The relay now sends one throwaway reply right after it loads the
   model (and again if Ollama dropped it), so start the relay before the game.

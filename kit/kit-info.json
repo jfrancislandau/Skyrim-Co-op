@@ -1,8 +1,8 @@
 {
-  "kit_id": "20261223-1447-8dfa564d9e02",
+  "kit_id": "20261223-2235-8dfa564d9e02",
   "host_fingerprint": "8dfa564d9e02",
-  "built": "2026-12-23T14:47:23",
-  "notes": "New: one setup file for anyone. It checks the PC first, installs into a folder of its own, fetches more files by itself, never touches your own Mod Organizer or Mantella, and can set up the AI voices with one button. The guide is written for people who have never modded a game. Fixed: AI NPCs end the talk when you say goodbye even if the name is misheard, and saying bye to each other no longer ends it. Hosting looks your internet address up again before an invite is copied.",
+  "built": "2026-12-23T22:35:12",
+  "notes": "AI voices: NPCs understand you much better (a larger speech recognition model, 269 MB, downloads once in the background), and a short pause rarely cuts you off. Boys and girls have voices of their own (79 MB, once). NPCs are no longer almost silent when somebody else talks nearby. Names from Skyrim are spoken properly, ghosts can be talked to, and in talks with several NPCs the right one answers with the right voice. Words for your friend and a goodbye to your friend are left out better.",
   "overrides": [
     "SSE Engine Fixes/SKSE/Plugins/EngineFixes_SNCT.ini",
     "Skyrim Souls RE/SKSE/Plugins/SkyrimSoulsRE.ini"
